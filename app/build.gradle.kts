@@ -23,8 +23,8 @@ android {
         applicationId = "com.example.capsulelite"
         minSdk = 24
         targetSdk = 34
-        versionCode = 69
-        versionName = "1.4.21"
+        versionCode = 74
+        versionName = "1.4.26"
         buildConfigField("String", "BUILD_ID", "\"${System.getenv("GITHUB_RUN_NUMBER") ?: "local"}\"")
     }
 

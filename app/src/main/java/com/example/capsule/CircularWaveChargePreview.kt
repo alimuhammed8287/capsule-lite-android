@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -32,7 +31,6 @@ internal class CircularWaveChargeRenderer(context: Context) {
     private val bolt = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val boltPath = Path()
     private val charged = Path()
-    private val remainingBounds = RectF()
 
     fun draw(
         canvas: Canvas,
@@ -45,6 +43,7 @@ internal class CircularWaveChargeRenderer(context: Context) {
         thicknessDp: Int,
         remainderThicknessDp: Int,
         remainderColor: Int,
+        waveRemainderGapDp: Int,
         waveHeightPercent: Int,
         innerWaveSpacingPercent: Int,
         edgeSoftnessPercent: Int,
@@ -63,7 +62,7 @@ internal class CircularWaveChargeRenderer(context: Context) {
         // view size so a 22 dp companion retains the same visual weight as the main ring.
         val configuredThickness = thicknessDp.coerceIn(2, 10) * density
         val thickness = min((configuredThickness * displayScale).coerceAtLeast(0.75f), unitPx * 0.18f)
-        val configuredRemainderThickness = remainderThicknessDp.coerceIn(1, 6) * density
+        val configuredRemainderThickness = remainderThicknessDp.coerceIn(1, 10) * density
         val remainderThickness = min((configuredRemainderThickness * displayScale).coerceAtLeast(0.75f), unitPx * 0.18f)
         val waveAmount = waveHeightPercent.coerceIn(2, 22) / 100f
         val softness = edgeSoftnessPercent.coerceIn(0, 100) / 100f
@@ -84,15 +83,36 @@ internal class CircularWaveChargeRenderer(context: Context) {
         val spacing = waveSpacingDp.coerceIn(3, 24).toFloat()
         val lobes = (circumferenceDp / spacing + 0.5f).toInt().coerceIn(3, 32)
         val innerSpacing = innerWaveSpacingPercent.coerceIn(0, 70) / 100f * 0.42f
-        remainingBounds.set(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
-        // Keep the remainder stationary and visually subordinate to the charged contour.
+        // The remainder is a still circular arc, while only the charged contour is scalloped
+        // and animated. Give the tracks physical clearance so round stroke caps cannot
+        // swallow the visible seam, including when the compact ring scales down.
         remaining.color = remainderColor
         remaining.alpha = 255
         remaining.strokeWidth = remainderThickness
         val full = progress >= 0.999f
+        val tau = Math.PI * 2.0
+        val chargedSweep = tau * progress
+        val remainderSweep = tau - chargedSweep
+        val oval = android.graphics.RectF(
+            centerX - radius, centerY - radius, centerX + radius, centerY + radius
+        )
+        val endpointGap = if (progress > 0f && !full) {
+            val targetClearance = waveRemainderGapDp.coerceIn(0, 12) * density * displayScale
+            val roundCapClearance = (thickness + remainderThickness) / 2f
+            val requestedHalfGap = ((targetClearance + roundCapClearance) / (2f * radius))
+                .toDouble()
+            min(requestedHalfGap, min(chargedSweep, remainderSweep) * 0.24)
+        } else 0.0
         if (!full) {
-            val chargedSweep = 360f * progress
-            canvas.drawArc(remainingBounds, -90f + chargedSweep, 360f - chargedSweep, false, remaining)
+            if (progress <= 0f) {
+                canvas.drawCircle(centerX, centerY, radius, remaining)
+            } else {
+                val remainderStart = Math.toDegrees(chargedSweep + endpointGap).toFloat() - 90f
+                val remainderArcSweep = Math.toDegrees(remainderSweep - 2.0 * endpointGap).toFloat()
+                if (remainderArcSweep > 0f) {
+                    canvas.drawArc(oval, remainderStart, remainderArcSweep, false, remaining)
+                }
+            }
         }
 
         active.color = tint
@@ -100,32 +120,14 @@ internal class CircularWaveChargeRenderer(context: Context) {
         active.strokeWidth = thickness
         if (progress > 0f) {
             charged.reset()
-            // Keep enough points for a short endpoint join to remain smooth at compact sizes.
-            val sampleCount = max(32, (640f * progress).toInt())
             val phaseOffset = if (motionEnabled) phase.coerceIn(0f, 1f) * (Math.PI * 2.0) else 0.0
-            for (i in 0..sampleCount) {
-                val alongCharged = i.toFloat() / sampleCount
-                val angleFromTop = alongCharged * Math.PI * 2.0 * progress
-                val movingWave = shapedWave(angleFromTop + phaseOffset, lobes, innerSpacing, softness)
-                // Before full charge, blend the scallops into the fixed remainder only
-                // over a small fraction of one lobe at each endpoint. Fading across the
-                // whole charged sweep made a visibly smooth dead zone at both ends.
-                // At 100%, the whole ring becomes one continuously animated contour.
-                val chargedSweep = Math.PI * 2.0 * progress
-                val endpointDistance = min(angleFromTop, chargedSweep - angleFromTop).coerceAtLeast(0.0)
-                // The circular remainder only needs a tiny blend at each endpoint;
-                // a wide fade reads as a missing section of the charging wave.
-                val fadeSpan = (Math.PI * 2.0 / lobes) * 0.04
-                val joinProgress = (endpointDistance / fadeSpan).coerceIn(0.0, 1.0).toFloat()
-                val smoothJoin = joinProgress * joinProgress * (3f - 2f * joinProgress)
-                val envelope = if (full) 1f else smoothJoin
-                val animatedRadius = radius * (1f + waveAmount * movingWave * envelope)
-                val angle = angleFromTop - Math.PI / 2.0
-                val x = centerX + kotlin.math.cos(angle).toFloat() * animatedRadius
-                val y = centerY + kotlin.math.sin(angle).toFloat() * animatedRadius
-                if (i == 0) charged.moveTo(x, y) else charged.lineTo(x, y)
-            }
-            if (full) charged.close()
+            appendScallopedSegment(
+                charged,
+                if (full) 0.0 else endpointGap,
+                if (full) tau else (chargedSweep - endpointGap).coerceAtLeast(endpointGap),
+                centerX, centerY, radius, waveAmount, lobes, innerSpacing, softness,
+                phaseOffset, close = full
+            )
             // No traveling white highlight: the charged wave shape itself animates,
             // while the remaining-charge track stays visually anchored.
             canvas.drawPath(charged, active)
@@ -142,6 +144,35 @@ internal class CircularWaveChargeRenderer(context: Context) {
         val exponent = 0.82f + 0.18f * softness
         return (if (baseWave < 0f) -1f else 1f) *
             abs(baseWave).toDouble().pow(exponent.toDouble()).toFloat()
+    }
+
+    private fun appendScallopedSegment(
+        path: Path,
+        startAngle: Double,
+        endAngle: Double,
+        centerX: Float,
+        centerY: Float,
+        radius: Float,
+        waveAmount: Float,
+        lobes: Int,
+        innerSpacing: Float,
+        softness: Float,
+        phaseOffset: Double,
+        close: Boolean
+    ) {
+        if (endAngle <= startAngle) return
+        val span = endAngle - startAngle
+        val sampleCount = max(24, (640.0 * span / (Math.PI * 2.0)).toInt())
+        for (i in 0..sampleCount) {
+            val angleFromTop = startAngle + span * i / sampleCount
+            val wave = shapedWave(angleFromTop + phaseOffset, lobes, innerSpacing, softness)
+            val r = radius * (1f + waveAmount * wave)
+            val angle = angleFromTop - Math.PI / 2.0
+            val x = centerX + kotlin.math.cos(angle).toFloat() * r
+            val y = centerY + kotlin.math.sin(angle).toFloat() * r
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        if (close) path.close()
     }
 
     private fun drawBolt(canvas: Canvas, centerX: Float, centerY: Float, unitPx: Float, tint: Int) {
@@ -170,6 +201,7 @@ class CircularWaveChargePreviewView(context: Context) : View(context) {
     private var thicknessDp = 3
     private var remainderThicknessDp = 2
     private var remainderColor = 0xFF777777.toInt()
+    private var waveRemainderGapDp = 2
     private var cycleDurationMs = 6_980L
     private var waveHeightPercent = 9
     private var innerWaveSpacingPercent = 28
@@ -207,6 +239,7 @@ class CircularWaveChargePreviewView(context: Context) : View(context) {
         thicknessDp: Int,
         remainderThicknessDp: Int,
         remainderColor: Int,
+        waveRemainderGapDp: Int,
         cycleDurationMs: Long,
         waveHeightPercent: Int,
         innerWaveSpacingPercent: Int,
@@ -218,8 +251,9 @@ class CircularWaveChargePreviewView(context: Context) : View(context) {
         this.ringSizeDp = ringSizeDp.coerceIn(36, 80)
         this.waveSpacingDp = waveSpacingDp.coerceIn(3, 24)
         this.thicknessDp = thicknessDp.coerceIn(2, 10)
-        this.remainderThicknessDp = remainderThicknessDp.coerceIn(1, 6)
+        this.remainderThicknessDp = remainderThicknessDp.coerceIn(1, 10)
         this.remainderColor = remainderColor
+        this.waveRemainderGapDp = waveRemainderGapDp.coerceIn(0, 12)
         this.cycleDurationMs = cycleDurationMs.coerceIn(580L, 24_000L)
         this.waveHeightPercent = waveHeightPercent.coerceIn(2, 22)
         this.innerWaveSpacingPercent = innerWaveSpacingPercent.coerceIn(0, 70)
@@ -298,13 +332,13 @@ class CircularWaveChargePreviewView(context: Context) : View(context) {
         val centerY = height / 2f
         renderer.draw(
             canvas, width * 0.28f, centerY, expandedSize, chargePercent, tint,
-            waveSpacingDp, thicknessDp, remainderThicknessDp, remainderColor,
+            waveSpacingDp, thicknessDp, remainderThicknessDp, remainderColor, waveRemainderGapDp,
             waveHeightPercent, innerWaveSpacingPercent, edgeSoftnessPercent, phase,
             motionEnabled, ringSizeDp
         )
         renderer.draw(
             canvas, width * 0.72f, centerY, compactSize, chargePercent, tint,
-            waveSpacingDp, thicknessDp, remainderThicknessDp, remainderColor,
+            waveSpacingDp, thicknessDp, remainderThicknessDp, remainderColor, waveRemainderGapDp,
             waveHeightPercent, innerWaveSpacingPercent, edgeSoftnessPercent, phase,
             motionEnabled, ringSizeDp
         )

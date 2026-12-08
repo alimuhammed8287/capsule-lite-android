@@ -581,6 +581,14 @@ class MainActivity : ComponentActivity() {
         add("notifications", "Use app accent for notification title", "appAccent", true, "color")
         add("notifications", "Quick reply buttons", "replyChips", true, "yes later busy actions")
         add("notifications", "Quick reply text", "replies", "Yes,Later,Busy", "reply messages", true)
+        add("notifications", "Notification action button style", "notifActionStyle", "filled", "filled outlined text pill matched")
+        add("notifications", "Notification action button size", "notifActionSize", 48, "height touch target", true)
+        add("notifications", "Notification action button minimum width", "notifActionMinWidth", 56, "button width", true)
+        add("notifications", "Notification action button position", "notifActionPosition", "start", "left center right alignment")
+        add("notifications", "Quick reply button style", "quickReplyStyle", "filled", "filled outlined text pill matched")
+        add("notifications", "Quick reply button size", "quickReplySize", 48, "height touch target", true)
+        add("notifications", "Quick reply button minimum width", "quickReplyMinWidth", 56, "button width", true)
+        add("notifications", "Quick reply button position", "quickReplyPosition", "start", "left center right alignment")
         add("notifications", "Show raw Maps text", "debugMaps", false, "debug")
         add("notifications", "Expanded notification height", "expH_notif", 220, "size", true)
         addSizing("notifications", "Notifications", 260, 40, 340, 220)
@@ -597,6 +605,14 @@ class MainActivity : ComponentActivity() {
         add("pinned", "Enable pinned apps", "pinnedOn", true, "app shortcuts")
         add("pinned", "Pinned app icon size", "pinnedIconSize", 32, "shortcut dp", true)
         add("pinned", "Pinned app grid rows", "pinnedRows", 2, "shortcut grid", true)
+        add("pinned", "Pinned app grid columns", "pinnedColumns", 4, "shortcut grid", true)
+        add("pinned", "Pinned panel backdrop blur", "pinnedBackdropBlur", false, "blur wallpaper background")
+        add("pinned", "Pinned panel blur radius", "pinnedBlurRadius", 40, "blur strength", true)
+        add("pinned", "Pinned panel dim background", "pinnedDimEnabled", false, "dim wallpaper")
+        add("pinned", "Pinned panel dim strength", "pinnedDimAmount", 30, "dim percent", true)
+        add("pinned", "Pinned panel surface", "pinnedPanelSurface", "theme", "transparent pill theme custom color")
+        add("pinned", "Pinned panel custom color", "pinnedPanelCustomColor", 0xDD20262D.toInt(), "hex background")
+        add("pinned", "Pinned panel color opacity", "pinnedPanelOpacity", 90, "alpha transparency", true)
 
         add("charging", "Show charging status", "showCharging", true, "battery")
         add("charging", "Charging alerts", "chargeAlert", true, "battery full")
@@ -609,6 +625,8 @@ class MainActivity : ComponentActivity() {
         add("charging", "Charging ring thickness", "chargeRingThickness", 3, "stroke", true)
         add("charging", "Uncharged arc color", "chargeRemainderColor", 0, "remainder gray", true)
         add("charging", "Uncharged arc thickness", "chargeRemainderThickness", 2, "remainder stroke", true)
+        add("charging", "Match uncharged arc to ring", "chargeRemainderMatchRing", false, "same color thickness")
+        add("charging", "Gap between charged wave and uncharged arc", "chargeWaveRemainderGapDp", 2, "wave seam spacing", true)
         add("charging", "Collapsed charging text size", "chargePctTextSize", 13, "percentage watts sp", true)
         add("charging", "Collapsed charging readout", "chargeMiniReadout", "percent", "percentage watts both")
         add("charging", "Circular Wave spacing", "chargeWaveSpacingDp", 15, "peaks density", true, setOf("chargeWaveSpacingDp", "chargeRingDensity"))
@@ -623,7 +641,7 @@ class MainActivity : ComponentActivity() {
         add("look", "Settings app theme", "appTheme", "dark", "light dark amoled auto")
         add("look", "Pill theme", "theme", "capsule", "one ui iphone pixel nothing colors")
         add("look", "Font", "fontFamily", "default", "typography text")
-        add("look", "Pill expansion animation", "pillAnimationStyle", "continuity", "liquid morph spring settling", false,
+        add("look", "Pill expansion animation", "pillAnimationStyle", "continuity", "liquid morph spring settling camera anchored soft glide elastic edge", false,
             setOf("pillAnimationStyle", "springMotion"))
         add("look", "Show pill on lock screen", "showOnLockScreen", true, "lock screen")
         add("look", "Hide details while locked", "lockScreenPrivacy", true, "privacy lock screen")
@@ -632,6 +650,10 @@ class MainActivity : ComponentActivity() {
             setOf("motionPreset", "springSpeed", "springMotion"))
         add("look", "Reduce motion", "reduceMotion", false, "accessibility animation", true)
         add("look", "Frosted glass", "blur", false, "translucent")
+        add("look", "Pill backdrop blur", "pillBackdropBlur", false, "wallpaper blur background")
+        add("look", "Pill backdrop blur radius", "pillBlurRadius", 40, "blur strength", true)
+        add("look", "Pill-only background blur", "pillLocalBlur", false, "local window blur")
+        add("look", "Pill-only blur radius", "pillLocalBlurRadius", 40, "local blur strength", true)
         add("look", "Custom image widget", "imageWidget", false, "wallpaper image")
         add("look", "Custom image height", "imageHeight", 120, "image size", true)
 
@@ -2155,6 +2177,44 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this, "Quick replies saved", android.widget.Toast.LENGTH_SHORT).show()
         }
 
+        val actionAppearance = card("Notification action buttons")
+        actionAppearance.addView(TextView(this).apply {
+            text = "Style these buttons separately from the pill theme. Actions supplied by the notification app appear here when available."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(2), dp(2), dp(5))
+        })
+        appearanceChoiceButton(
+            actionAppearance, "Button style", "notifActionStyle",
+            listOf("filled" to "Filled", "outlined" to "Outlined", "text" to "Text only", "theme" to "Match pill theme"),
+            "filled"
+        )
+        slider(actionAppearance, "Button height (dp)", "notifActionSize", 44, 60, 48)
+        slider(actionAppearance, "Minimum button width (dp)", "notifActionMinWidth", 44, 120, 56)
+        appearanceChoiceButton(
+            actionAppearance, "Button alignment", "notifActionPosition",
+            listOf("start" to "Start", "center" to "Center", "end" to "End"), "start"
+        )
+
+        val replyAppearance = card("Quick reply button appearance")
+        replyAppearance.addView(TextView(this).apply {
+            text = "Quick replies have their own controls; changing these does not change notification-provided actions."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(2), dp(2), dp(5))
+        })
+        appearanceChoiceButton(
+            replyAppearance, "Button style", "quickReplyStyle",
+            listOf("filled" to "Filled", "outlined" to "Outlined", "text" to "Text only", "theme" to "Match pill theme"),
+            "filled"
+        )
+        slider(replyAppearance, "Button height (dp)", "quickReplySize", 44, 60, 48)
+        slider(replyAppearance, "Minimum button width (dp)", "quickReplyMinWidth", 44, 120, 56)
+        appearanceChoiceButton(
+            replyAppearance, "Button alignment", "quickReplyPosition",
+            listOf("start" to "Start", "center" to "Center", "end" to "End"), "start"
+        )
+
         val advanced = advancedGroup("notifications")
         val timing = card("Notification timing", advanced)
         slider(timing, "Seconds before it collapses", "notifSeconds", 2, 15, 4)
@@ -2222,6 +2282,39 @@ class MainActivity : ComponentActivity() {
                 .show()
         }
         parent.addView(button)
+    }
+
+    private fun appearanceChoiceButton(
+        parent: LinearLayout,
+        title: String,
+        key: String,
+        options: List<Pair<String, String>>,
+        default: String,
+        onChanged: ((String) -> Unit)? = null
+    ): Button {
+        fun selected(): String = (prefs.getString(key, default) ?: default)
+            .takeIf { value -> options.any { it.first == value } } ?: default
+        fun label(value: String) = "$title: ${options.firstOrNull { it.first == value }?.second ?: value}"
+        val button = styledButton().apply {
+            text = label(selected())
+            tag = settingTag(key)
+        }
+        button.setOnClickListener {
+            val current = selected()
+            AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == current }) { dialog, which ->
+                    val value = options[which].first
+                    prefs.edit().putString(key, value).apply()
+                    button.text = label(value)
+                    onChanged?.invoke(value)
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        parent.addView(button)
+        return button
     }
 
     private fun notificationQueueThemeButton(parent: LinearLayout, preview: TextView, badge: TextView) {
@@ -2612,7 +2705,21 @@ class MainActivity : ComponentActivity() {
             setHintTextColor(secondaryTextColor())
         }
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val appScroll = ScrollView(this).apply {
+        val appScroll = object : ScrollView(this) {
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                // Claim the full gesture sequence before clickable app rows can let the
+                // settings page steal a vertical drag from this nested picker.
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                val handled = super.dispatchTouchEvent(event)
+                if (event.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                    event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                return handled
+            }
+        }.apply {
             isFillViewport = false
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(380))
             addView(results)
@@ -2741,7 +2848,61 @@ class MainActivity : ComponentActivity() {
         val advanced = advancedGroup("pinned")
         val layout = card("Shortcut layout", advanced)
         slider(layout, "App icon size (dp)", "pinnedIconSize", 20, 48, 32)
-        slider(layout, "Grid rows", "pinnedRows", 1, 4, 2)
+        slider(layout, "Target grid rows", "pinnedRows", 1, 4, 2)
+        slider(layout, "Maximum grid columns", "pinnedColumns", 1, 4, 4)
+
+        val panelAppearance = card("Pinned panel background")
+        panelAppearance.addView(TextView(this).apply {
+            text = "Backdrop effects change the screen behind the panel. Surface choices change the panel itself. System blur depends on Android and the phone maker; unsupported devices keep the tinted surface."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(2), dp(2), dp(5))
+        })
+        toggle(panelAppearance, "Blur behind the pinned panel", "pinnedBackdropBlur", prefs.getBoolean("blur", false))
+        slider(panelAppearance, "Backdrop blur radius", "pinnedBlurRadius", 10, 100, prefs.getInt("blurRadius", 40))
+        toggle(panelAppearance, "Dim the screen behind the panel", "pinnedDimEnabled", false)
+        slider(panelAppearance, "Backdrop dim strength (%)", "pinnedDimAmount", 0, 70, 30)
+        val customPanelColor = styledButton().apply {
+            val color = prefs.getInt("pinnedPanelCustomColor", 0xDD20262D.toInt())
+            text = "Custom panel color: #%06X".format(color and 0x00FFFFFF)
+            tag = settingTag("pinnedPanelCustomColor")
+        }
+        val customPanelControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        appearanceChoiceButton(
+            panelAppearance, "Panel surface", "pinnedPanelSurface",
+            listOf("theme" to "Match pill theme", "transparent" to "Transparent", "custom" to "Custom color"),
+            "theme"
+        ) { mode -> customPanelControls.visibility = if (mode == "custom") View.VISIBLE else View.GONE }
+        customPanelColor.setOnClickListener {
+            val color = prefs.getInt("pinnedPanelCustomColor", 0xDD20262D.toInt())
+            val input = EditText(this).apply {
+                hint = "#RRGGBB or #AARRGGBB"
+                setSingleLine(true)
+                setText("#%06X".format(color and 0x00FFFFFF))
+                setSelection(text.length)
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Pinned panel custom color")
+                .setMessage("Enter a hex color. Opacity is adjusted with the slider below.")
+                .setView(input)
+                .setPositiveButton("Apply") { _, _ ->
+                    val raw = input.text.toString().trim().let { if (it.startsWith("#")) it else "#$it" }
+                    runCatching { android.graphics.Color.parseColor(raw) }
+                        .onSuccess { parsed ->
+                            prefs.edit().putInt("pinnedPanelCustomColor", parsed).apply()
+                            customPanelColor.text = "Custom panel color: #%06X".format(parsed and 0x00FFFFFF)
+                        }
+                        .onFailure {
+                            android.widget.Toast.makeText(this, "Use #RRGGBB or #AARRGGBB", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        customPanelControls.addView(customPanelColor)
+        slider(customPanelControls, "Custom panel opacity (%)", "pinnedPanelOpacity", 15, 100, 90)
+        panelAppearance.addView(customPanelControls)
+        customPanelControls.visibility = if ((prefs.getString("pinnedPanelSurface", "theme") ?: "theme") == "custom") View.VISIBLE else View.GONE
     }
 
     private fun buildCharging() {
@@ -2877,10 +3038,12 @@ class MainActivity : ComponentActivity() {
 
         var previewRingSize = prefs.getInt("chargeRingSize", 48).coerceIn(36, 80)
         var previewThickness = prefs.getInt("chargeRingThickness", 3).coerceIn(2, 10)
-        var previewRemainderThickness = prefs.getInt("chargeRemainderThickness", 2).coerceIn(1, 6)
+        var previewRemainderThickness = prefs.getInt("chargeRemainderThickness", 2).coerceIn(1, 10)
+        var previewRemainderMatchRing = prefs.getBoolean("chargeRemainderMatchRing", false)
+        var previewWaveRemainderGap = prefs.getInt("chargeWaveRemainderGapDp", 2).coerceIn(0, 12)
         val remainderColorLabels = listOf("Medium gray", "Dark gray")
         var previewRemainderColorIndex = prefs.getInt("chargeRemainderColor", 0).coerceIn(0, remainderColorLabels.lastIndex)
-        fun previewRemainderColor(): Int = when (previewRemainderColorIndex) {
+        fun previewRemainderColor(): Int = if (previewRemainderMatchRing) previewPalette.primary else when (previewRemainderColorIndex) {
             1 -> 0xFF424242.toInt()
             else -> 0xFF777777.toInt()
         }
@@ -2907,8 +3070,9 @@ class MainActivity : ComponentActivity() {
                 ringSizeDp = previewRingSize,
                 waveSpacingDp = previewSpacing,
                 thicknessDp = previewThickness,
-                remainderThicknessDp = previewRemainderThickness,
+                remainderThicknessDp = if (previewRemainderMatchRing) previewThickness else previewRemainderThickness,
                 remainderColor = previewRemainderColor(),
+                waveRemainderGapDp = previewWaveRemainderGap,
                 cycleDurationMs = previewCycleDuration(),
                 waveHeightPercent = previewHeight,
                 innerWaveSpacingPercent = previewInnerSpacing,
@@ -2945,9 +3109,19 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton("Cancel", null)
                 .show()
         }
-        slider(tuning, "Circular Wave remainder thickness (dp)", "chargeRemainderThickness", 1, 6, 2, onValueChanged = { value ->
+        slider(tuning, "Circular Wave remainder thickness (dp)", "chargeRemainderThickness", 1, 10, 2, onValueChanged = { value ->
             previewRemainderThickness = value
             refreshCircularWavePreview()
+        })
+        toggle(tuning, "Match remainder color and thickness to the charged ring", "chargeRemainderMatchRing", false) { checked ->
+            previewRemainderMatchRing = checked
+            refreshCircularWavePreview()
+        }
+        tuning.addView(TextView(this).apply {
+            text = "When matching is on, the remainder follows the ring color and thickness. Your custom remainder values stay saved for when matching is off."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(2), dp(2), dp(5))
         })
         slider(tuning, "Collapsed charging percentage size (sp)", "chargePctTextSize", 10, 24, 13)
         val chargeReadoutModes = listOf("percent", "watts", "both")
@@ -2983,6 +3157,10 @@ class MainActivity : ComponentActivity() {
             previewSpacing = value
             refreshCircularWavePreview()
         })
+        slider(tuning, "Gap between charged wave and remainder (dp)", "chargeWaveRemainderGapDp", 0, 12, 2, onValueChanged = { value ->
+            previewWaveRemainderGap = value
+            refreshCircularWavePreview()
+        })
         val otherIconSpeedGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         slider(otherIconSpeedGroup, "Other charging icon speed (1 slow · 30 fast)", "chargeRingSpeed", 1, 30, 5)
         tuning.addView(otherIconSpeedGroup)
@@ -3009,7 +3187,7 @@ class MainActivity : ComponentActivity() {
             refreshCircularWavePreview()
         })
         tuning.addView(TextView(this).apply {
-            text = "Wave spacing sets peak-to-peak distance. Inner wave spacing widens or tightens each inner valley; height sets wave depth, and softness rounds the edges. Only the charged contour animates; the uncharged arc stays fixed. Choose its gray tone and thickness above. At full charge, the complete contour moves. Circular Wave speed runs from 24 seconds down to 0.6 seconds per cycle."
+            text = "Wave spacing sets peak-to-peak distance. Inner wave spacing widens or tightens each valley; height sets wave depth, and softness rounds the edges. The charged portion is scalloped and animates; the muted circular remainder stays fixed. A small clear seam separates them, sized to remain visible around the round stroke caps. Set the remainder color and thickness above. At full charge, the complete contour moves."
             textSize = 12f
             setTextColor(secondaryTextColor())
             setPadding(dp(2), dp(1), dp(2), dp(5))
@@ -3034,7 +3212,7 @@ class MainActivity : ComponentActivity() {
             otherIconSpeedGroup.visibility = if (shape == 11) View.GONE else View.VISIBLE
         }
         TextView(this).apply {
-            text = "Choose a charging icon for both pill sizes. Circular Wave uses the same scalloped geometry at each size: the charged contour moves while the remaining-charge arc stays fixed. The size and wave sliders preview the selected geometry live."
+            text = "Choose a charging icon for both pill sizes. Circular Wave keeps matching scalloped geometry at each size, animates only the charged section, and leaves a visible gap beside the fixed circular remainder. The remainder thickness and wave sliders update the shared preview live."
             textSize = 12f
             setTextColor(secondaryTextColor())
             setPadding(dp(2), dp(4), dp(2), dp(6))
@@ -3246,10 +3424,22 @@ class MainActivity : ComponentActivity() {
         val blur = card("Frosted glass")
         toggle(blur, "Frosted translucent glass (safe mode)", "blur", false)
         blur.addView(TextView(this).apply {
-            text = "Uses a layered, translucent pill surface without blurring the rest of your screen. True background blur clipped exactly to the pill is not enabled because some Xiaomi/HyperOS versions blur outside the pill shape."
+            text = "Uses a translucent pill surface without a blur effect."
             textSize = 12f
             setTextColor(secondaryTextColor())
             setPadding(dp(2), dp(6), dp(2), dp(2))
+        })
+
+        val pillBackdrop = card("Pill backdrop blur")
+        toggle(pillBackdrop, "Blur inside the pill shape", "pillLocalBlur", false)
+        slider(pillBackdrop, "Pill-only blur radius", "pillLocalBlurRadius", 10, 100, 40)
+        toggle(pillBackdrop, "Blur the screen behind the pill", "pillBackdropBlur", false)
+        slider(pillBackdrop, "Backdrop blur radius", "pillBlurRadius", 10, 100, 40)
+        pillBackdrop.addView(TextView(this).apply {
+            text = "Pill-only blur is clipped to the pill window when Android and the phone maker allow it. Screen backdrop blur is a separate system effect and can also blur nearby interface areas. If pill-only blur is unavailable, Capsule keeps the translucent theme surface."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(4), dp(2), dp(2))
         })
 
         val image = card("Custom image widget")
@@ -3660,18 +3850,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pillAnimationStyleButton(parent: LinearLayout) {
-        val styles = listOf("liquid_morph", "continuity", "settling_dock", "capsule_spring")
+        val styles = listOf(
+            "liquid_morph", "continuity", "settling_dock", "capsule_spring",
+            "camera_unfold", "soft_glide", "elastic_edge"
+        )
         val labels = mapOf(
             "liquid_morph" to "Liquid morph",
             "continuity" to "Icon continuity",
             "settling_dock" to "Settling dock",
-            "capsule_spring" to "Capsule spring (current)"
+            "capsule_spring" to "Capsule spring (current)",
+            "camera_unfold" to "Camera-anchored unfold",
+            "soft_glide" to "Soft glide",
+            "elastic_edge" to "Elastic edge"
         )
         val descriptions = arrayOf(
             "Liquid morph — elastic width and height movement",
             "Icon continuity — carry the charging icon between sizes",
             "Settling dock — calm expansion with details unfolding below",
-            "Capsule spring — Capsule resize and content transition"
+            "Capsule spring — Capsule resize and content transition",
+            "Camera-anchored unfold — width leads into height; closing reverses the motion and respects the top-anchor setting",
+            "Soft glide — a calm, nearly bounce-free resize with a restrained content fade",
+            "Elastic edge — a springier capsule shell while icons and text keep their shape"
         )
         fun selected() = (prefs.getString("pillAnimationStyle", "continuity") ?: "continuity")
             .takeIf { it in styles } ?: "continuity"
@@ -3698,7 +3897,7 @@ class MainActivity : ComponentActivity() {
         }
         parent.addView(button)
         parent.addView(TextView(this).apply {
-            text = "Choose between Capsule's liquid, continuity, settling, and spring transitions. This choice does not replace the charging icon setting."
+            text = "Compare seven pill transitions. Each style changes the shell motion and content entrance; the continuity style keeps its shared icon flight. Reduced motion and Android animation settings are respected. Charging-ring animation remains a separate setting."
             textSize = 12f
             setTextColor(secondaryTextColor())
             setPadding(dp(2), dp(4), dp(2), dp(8))

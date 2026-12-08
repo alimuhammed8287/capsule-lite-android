@@ -3,6 +3,7 @@ package com.example.capsule
 import android.animation.ValueAnimator
 import android.Manifest
 import android.app.NotificationManager
+import android.app.Dialog
 import android.app.KeyguardManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -10,6 +11,7 @@ import android.net.wifi.WifiInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
+import android.graphics.Rect
 import android.graphics.BitmapFactory
 import android.media.AudioDeviceInfo
 import android.content.pm.PackageManager
@@ -67,6 +69,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -76,6 +79,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.util.function.Consumer
 import kotlin.math.abs
 
 class CapsuleService : NotificationListenerService() {
@@ -176,6 +180,11 @@ class CapsuleService : NotificationListenerService() {
     private lateinit var replyRow: LinearLayout
     private lateinit var notificationActionsRow: LinearLayout
     private lateinit var notificationActionsScroll: android.widget.HorizontalScrollView
+    private lateinit var quickReplyButtonsRow: LinearLayout
+    private lateinit var quickReplyButtonsScroll: android.widget.HorizontalScrollView
+    private lateinit var notificationNavigationRow: LinearLayout
+    private lateinit var notificationNavigationScroll: android.widget.HorizontalScrollView
+    private var notificationControlAppearanceSignature = ""
     private lateinit var ctrlRow: LinearLayout
     private lateinit var timeRow: LinearLayout
     private lateinit var elapsedText: TextView
@@ -222,6 +231,7 @@ class CapsuleService : NotificationListenerService() {
     private var notificationBubbleHidePending = false
     private var notificationBubbleLastSlotWidth = 0
     private var notificationBubbleKey: String? = null
+    private var notificationBubbleGestureKey: String? = null
     private var notificationBubbleDownX = 0f
     private var notificationBubbleDownY = 0f
     private var notificationBubbleSwiping = false
@@ -357,6 +367,7 @@ class CapsuleService : NotificationListenerService() {
     private var chronometerExpiredKey: String? = null
     private val mapsNavKeys = mutableSetOf<String>()   // Maps' navigation notification(s) on the phone right now
     private val mapsKeys = mutableSetOf<String>()   // Maps notifications currently shown (navigation active when not empty)
+    private var lastMapsNotificationReconcileAt = 0L
     private var replyAction: Notification.Action? = null
 
     // Incoming or ongoing call (notification based)
@@ -487,12 +498,19 @@ class CapsuleService : NotificationListenerService() {
     }
 
     private fun chargeRemainderThicknessDp(): Int =
-        prefs.getInt("chargeRemainderThickness", 2).coerceIn(1, 6)
+        if (prefs.getBoolean("chargeRemainderMatchRing", false)) {
+            prefs.getInt("chargeRingThickness", 3).coerceIn(2, 10)
+        } else prefs.getInt("chargeRemainderThickness", 2).coerceIn(1, 10)
 
-    private fun chargeRemainderColor(): Int = when (prefs.getInt("chargeRemainderColor", 0)) {
+    private fun chargeRemainderColor(): Int = if (prefs.getBoolean("chargeRemainderMatchRing", false)) {
+        pillStyle().primary
+    } else when (prefs.getInt("chargeRemainderColor", 0)) {
         1 -> 0xFF424242.toInt()
         else -> 0xFF777777.toInt()
     }
+
+    private fun chargeWaveRemainderGapDp(): Int =
+        prefs.getInt("chargeWaveRemainderGapDp", 2).coerceIn(0, 12)
 
     // Charging state, filled by the battery receiver
     private var charging = false
@@ -501,6 +519,12 @@ class CapsuleService : NotificationListenerService() {
     private var chargePlugged = 0
 
     private val prefs by lazy { getSharedPreferences("capsule", MODE_PRIVATE) }
+    private var pillLocalBlurDialog: Dialog? = null
+    private var pillLocalBlurBounds = Rect()
+    private var crossWindowBlurListener: Consumer<Boolean>? = null
+    private var lastPillLocalBlurSyncAt = 0L
+    private var pillLocalBlurObserver: android.view.ViewTreeObserver? = null
+    private var pillLocalBlurPreDrawListener: android.view.ViewTreeObserver.OnPreDrawListener? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "diag" || key == "queueStateSummary") return@OnSharedPreferenceChangeListener
@@ -514,14 +538,19 @@ class CapsuleService : NotificationListenerService() {
         }
         uiPost {
             if (root == null) return@uiPost
+            val wasExpanded = expanded
             cancelChargeIconFlight()
+            destroyPillLocalBlur()
             root?.let { v -> runCatching { wm.removeView(v) } }
             root = null
             pill = null
-            expanded = callKeepsOpen()
+            expanded = wasExpanded || callKeepsOpen()
             buildOverlay()
             msm?.let { pickController(it.getActiveSessions(ComponentName(this, CapsuleService::class.java))) }
             refreshMedia()
+            if (key == "mapsInfo" && prefs.getBoolean("mapsInfo", true)) {
+                reconcileMapsNavigationFromActiveNotifications("Maps setting enabled")
+            }
         }
     }
 
@@ -704,7 +733,10 @@ class CapsuleService : NotificationListenerService() {
         KeepAlive.markListenerConnected(this)
         KeepAlive.schedule(this)
         diag("listener connected")
-        if (root != null) return
+        if (root != null) {
+            reconcileMapsNavigationFromActiveNotifications("listener reconnect")
+            return
+        }
         if (!Settings.canDrawOverlays(this)) {
             diag("overlay permission missing, not started")
             return
@@ -728,6 +760,7 @@ class CapsuleService : NotificationListenerService() {
         m.addOnActiveSessionsChangedListener(sessionsListener, cn)
         pickController(m.getActiveSessions(cn))
         restoreQueuedNotifications()
+        reconcileMapsNavigationFromActiveNotifications("listener connected")
     }
 
     override fun onListenerDisconnected() {
@@ -802,6 +835,7 @@ class CapsuleService : NotificationListenerService() {
         albumArtPulseAnimator = null
         stopMic()
         closePanel(false)
+        destroyPillLocalBlur()
         runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefListener) }
         controller?.unregisterCallback(controllerCallback)
         controller = null
@@ -1164,8 +1198,6 @@ class CapsuleService : NotificationListenerService() {
         row.addView(barsRow)
         row.addView(qsGrid)
         row.addView(widgetImage)
-        chips.forEach { row.addView(it) }
-
         // Music layout: artwork and visualizer, then controls, then the seek bar with times
         musicLayout = false
         textCol.removeView(mediaWaveProgress)
@@ -1212,7 +1244,8 @@ class CapsuleService : NotificationListenerService() {
             { prefs.getInt("chargeRingThickness", 3) }, { prefs.getInt("chargeWaveHeight", 9) },
             { prefs.getInt("chargeWaveSoftness", 55) }, { prefs.getInt("chargeWaveInnerSpacingPercent", 28) },
             { prefs.getBoolean("chargeMotionEnabled", true) }, { chargeRemainderThicknessDp() },
-            { chargeRemainderColor() }, { chargeWaveCycleDurationMs() }, { prefs.getInt("chargeRingSize", 48) },
+            { chargeRemainderColor() }, { chargeWaveRemainderGapDp() },
+            { chargeWaveCycleDurationMs() }, { prefs.getInt("chargeRingSize", 48) },
             { chargeWavePhase() }).apply {
             val size = prefs.getInt("chargeRingSize", 48).coerceIn(36, 80)
             layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginStart = dp(12) }
@@ -1560,7 +1593,8 @@ class CapsuleService : NotificationListenerService() {
             { prefs.getInt("chargeRingThickness", 3) }, { prefs.getInt("chargeWaveHeight", 9) },
             { prefs.getInt("chargeWaveSoftness", 55) }, { prefs.getInt("chargeWaveInnerSpacingPercent", 28) },
             { prefs.getBoolean("chargeMotionEnabled", true) }, { chargeRemainderThicknessDp() },
-            { chargeRemainderColor() }, { chargeWaveCycleDurationMs() }, { prefs.getInt("chargeRingSize", 48) },
+            { chargeRemainderColor() }, { chargeWaveRemainderGapDp() },
+            { chargeWaveCycleDurationMs() }, { prefs.getInt("chargeRingSize", 48) },
             { chargeWavePhase() }).apply {
             val size = (prefs.getInt("chargeRingSize", 48).coerceIn(36, 80) * 0.72f).toInt().coerceIn(26, 46)
             layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginStart = dp(8); marginEnd = dp(2) }
@@ -1628,21 +1662,20 @@ class CapsuleService : NotificationListenerService() {
         row.addView(widgetImage)
         replyRow = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             visibility = View.GONE
         }
+        notificationControlAppearanceSignature = ""
         notificationActionsRow = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        chips.forEach { notificationActionsRow.addView(it) }
         actionBtns.forEach { notificationActionsRow.addView(it) }
-        notificationActionsRow.addView(notificationPrevious)
-        notificationActionsRow.addView(notificationPosition)
-        notificationActionsRow.addView(notificationNext)
         notificationActionsScroll = android.widget.HorizontalScrollView(uiCtx).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
             visibility = View.GONE
@@ -1650,7 +1683,42 @@ class CapsuleService : NotificationListenerService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ))
         }
+        quickReplyButtonsRow = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        chips.forEach { quickReplyButtonsRow.addView(it) }
+        quickReplyButtonsScroll = android.widget.HorizontalScrollView(uiCtx).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            visibility = View.GONE
+            addView(quickReplyButtonsRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        notificationNavigationRow = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        notificationNavigationRow.addView(notificationPrevious)
+        notificationNavigationRow.addView(notificationPosition)
+        notificationNavigationRow.addView(notificationNext)
+        notificationNavigationScroll = android.widget.HorizontalScrollView(uiCtx).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            visibility = View.GONE
+            addView(notificationNavigationRow)
+        }
         replyRow.addView(notificationActionsScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        replyRow.addView(quickReplyButtonsScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+        replyRow.addView(notificationNavigationScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
         row.addView(replyRow)
@@ -1661,6 +1729,55 @@ class CapsuleService : NotificationListenerService() {
         activityBubbleSlotActive = shouldShowActivityBubble()
         activityBubbleLastSlotWidth = if (activityBubbleSlotActive) dp(80) + activityBubbleBadgeReserve() else 0
         val wrap = object : FrameLayout(uiCtx) {
+            private var companionTouchTarget: View? = null
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    // Pick the visible surface before ViewGroup hit testing or a main-pill
+                    // listener can claim it. Keep that destination until UP/CANCEL, even
+                    // when the spring moves the window or an activity changes mid-drag.
+                    companionTouchTarget?.let { target ->
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        dispatchCompanionTouch(target, cancel)
+                        cancel.recycle()
+                    }
+                    companionTouchTarget = companionGestureSurfaceAt(event.rawX, event.rawY)
+                    if (companionTouchTarget != null) {
+                        cancelMainGestureForCompanion(event)
+                        val origin = if (companionTouchTarget === notificationBubble) "notification" else "activity"
+                        diag("pill gesture start surface=$origin winner=${activityWinner()}")
+                    }
+                }
+                val target = companionTouchTarget
+                if (target != null) {
+                    try {
+                        dispatchCompanionTouch(target, event)
+                    } finally {
+                        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            companionTouchTarget = null
+                        }
+                    }
+                    // A companion stream never falls through to the main pill.
+                    return true
+                }
+                return super.dispatchTouchEvent(event)
+            }
+
+            override fun onDetachedFromWindow() {
+                companionTouchTarget = null
+                notificationBubbleGestureKey = null
+                activityBubbleTouchDownKind = null
+                notificationBubbleSwiping = false
+                activityBubbleSwiping = false
+                val now = android.os.SystemClock.uptimeMillis()
+                val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+                gestures.onTouchEvent(cancel)
+                cancel.recycle()
+                resetMainGestureState()
+                super.onDetachedFromWindow()
+            }
+
             override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -1835,7 +1952,8 @@ class CapsuleService : NotificationListenerService() {
                 { prefs.getInt("chargeWaveHeight", 9) }, { prefs.getInt("chargeWaveSoftness", 55) },
                 { prefs.getInt("chargeWaveInnerSpacingPercent", 28) },
                 { prefs.getBoolean("chargeMotionEnabled", true) }, { chargeRemainderThicknessDp() },
-                { chargeRemainderColor() }, { chargeWaveCycleDurationMs() }, { prefs.getInt("chargeRingSize", 48) },
+                { chargeRemainderColor() }, { chargeWaveRemainderGapDp() },
+                { chargeWaveCycleDurationMs() }, { prefs.getInt("chargeRingSize", 48) },
                 { chargeWavePhase() }).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(6) }
                 visibility = View.GONE
@@ -1923,8 +2041,7 @@ class CapsuleService : NotificationListenerService() {
                     addView(notificationBubbleBody)
                 })
                 setOnClickListener {
-                    notificationQueue.values.lastOrNull()?.let { latest -> mediaNotificationKey = latest.key }
-                    openMediaNotification()
+                    openNotificationBubble(notificationBubbleGestureKey ?: notificationBubbleKey)
                 }
                 setOnTouchListener { _, event -> onNotificationBubbleTouch(event) }
             }
@@ -1957,7 +2074,7 @@ class CapsuleService : NotificationListenerService() {
             lp.width = compactTargetWidth() + 2 * pad + overlaySideSlots()
         }
 
-        if (prefs.getBoolean("blur", false)) applyBlur()
+        applyBlur()
         stopSpring()
         pill = row
         root = wrap
@@ -1965,7 +2082,9 @@ class CapsuleService : NotificationListenerService() {
         renderActivityBubble(presentationState().secondary)
         updateNotificationBubble(presentationState())
         applyVisibility()
+        createPillLocalBlurBeforeMainWindow()
         wm.addView(wrap, lp)
+        attachPillLocalBlurSync(wrap)
     }
 
     private fun applyTextStyle() {
@@ -1978,6 +2097,72 @@ class CapsuleService : NotificationListenerService() {
         subtitle.textSize = 12f * k
         subtitle.alpha = 0.7f
         chips.forEach { it.textSize = 13f * k }
+    }
+
+    private fun notificationControlAlignment(key: String): Int = when (prefs.getString(key, "start")) {
+        "center" -> Gravity.CENTER_HORIZONTAL
+        "end" -> Gravity.END
+        else -> Gravity.START
+    }
+
+    /** Apply notification-control styling independently for app actions and quick replies. */
+    private fun applyNotificationControlAppearance() {
+        if (!::notificationActionsRow.isInitialized || !::quickReplyButtonsRow.isInitialized) return
+        val actionStyle = (prefs.getString("notifActionStyle", "filled") ?: "filled")
+            .takeIf { it in setOf("filled", "outlined", "text", "theme") } ?: "filled"
+        val replyStyle = (prefs.getString("quickReplyStyle", "filled") ?: "filled")
+            .takeIf { it in setOf("filled", "outlined", "text", "theme") } ?: "filled"
+        val actionSize = prefs.getInt("notifActionSize", 48).coerceIn(44, 60)
+        val replySize = prefs.getInt("quickReplySize", 48).coerceIn(44, 60)
+        val actionMinWidth = prefs.getInt("notifActionMinWidth", 56).coerceIn(44, 120)
+        val replyMinWidth = prefs.getInt("quickReplyMinWidth", 56).coerceIn(44, 120)
+        val actionPosition = prefs.getString("notifActionPosition", "start") ?: "start"
+        val replyPosition = prefs.getString("quickReplyPosition", "start") ?: "start"
+        val signature = listOf(actionStyle, replyStyle, actionSize, replySize, actionMinWidth, replyMinWidth,
+            actionPosition, replyPosition, pillStyle().id).joinToString("|")
+        if (signature == notificationControlAppearanceSignature) return
+        notificationControlAppearanceSignature = signature
+        notificationActionsRow.gravity = Gravity.CENTER_VERTICAL or notificationControlAlignment("notifActionPosition")
+        quickReplyButtonsRow.gravity = Gravity.CENTER_VERTICAL or notificationControlAlignment("quickReplyPosition")
+
+        fun styleButtons(buttons: List<TextView>, styleName: String, sizeDp: Int, minWidthDp: Int) {
+            val palette = pillStyle()
+            val themeMatched = styleName == "theme"
+            val foreground = if (themeMatched) palette.primary else Color.WHITE
+            val fill = if (themeMatched) palette.control else 0xFF343A40.toInt()
+            val outline = if (themeMatched) palette.outline else 0xFF777F89.toInt()
+            buttons.forEachIndexed { index, button ->
+                button.gravity = Gravity.CENTER
+                button.setTextColor(foreground)
+                button.textSize = (sizeDp * 0.30f).coerceIn(13f, 17f)
+                button.minHeight = dp(sizeDp)
+                button.minWidth = dp(minWidthDp.coerceAtLeast(44))
+                button.setPadding(dp(10), 0, dp(10), 0)
+                button.background = GradientDrawable().apply {
+                    cornerRadius = dp(sizeDp / 2).toFloat()
+                    when (styleName) {
+                        "outlined" -> {
+                            setColor(Color.TRANSPARENT)
+                            setStroke(dp(1), outline)
+                        }
+                        "text" -> setColor(Color.TRANSPARENT)
+                        else -> {
+                            setColor(fill)
+                            if (themeMatched) setStroke(dp(1), outline)
+                        }
+                    }
+                }
+                (button.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
+                    params.height = dp(sizeDp)
+                    params.width = LinearLayout.LayoutParams.WRAP_CONTENT
+                    params.marginStart = if (index == 0) 0 else dp(6)
+                    params.marginEnd = dp(2)
+                    button.layoutParams = params
+                }
+            }
+        }
+        styleButtons(actionBtns, actionStyle, actionSize, actionMinWidth)
+        styleButtons(chips, replyStyle, replySize, replyMinWidth)
     }
 
     // "Glass" mode is deliberately local to the pill. Android's FLAG_BLUR_BEHIND
@@ -2034,7 +2219,7 @@ class CapsuleService : NotificationListenerService() {
 
     private fun themedSurface(cornerRadiusDp: Int): GradientDrawable = GradientDrawable().apply {
         val style = pillStyle()
-        val glass = prefs.getBoolean("blur", false)
+        val glass = prefs.getBoolean("blur", false) || prefs.getBoolean("pillLocalBlur", false)
         cornerRadius = dp(if (cornerRadiusDp >= 36) 40 else style.cornerDp).toFloat()
         orientation = GradientDrawable.Orientation.TOP_BOTTOM
         colors = intArrayOf(
@@ -2046,18 +2231,163 @@ class CapsuleService : NotificationListenerService() {
 
     private fun themeBackground() = themedSurface(pillStyle().cornerDp)
 
-    // Use Android's compositor blur only when the user opts in and the device reports
-    // cross-window blur support. This API blurs content behind the overlay window; the
-    // translucent themed drawable remains the graceful fallback on unsupported devices.
+    // Frosted glass and system backdrop blur are separate controls. Backdrop blur is
+    // opt-in because some OEM compositors can spill it beyond the pill's rounded outline.
     private fun applyBlur() {
-        // Never request FLAG_BLUR_BEHIND here: on some HyperOS/Xiaomi builds the
-        // compositor effect spills outside the rounded overlay and blurs the screen.
-        // Keep the system backdrop sharp; themedSurface() supplies the local glass look.
         lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()
-        lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
         lp.dimAmount = 0f
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) lp.setBlurBehindRadius(0)
-        diag("glass: local pill-only translucent glass enabled; system backdrop blur disabled")
+        val requested = prefs.getBoolean("pillBackdropBlur", false)
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
+        if (requested && supported) {
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            lp.setBlurBehindRadius(dp(prefs.getInt("pillBlurRadius", 40).coerceIn(10, 100)))
+            diag("pill backdrop blur enabled")
+        } else {
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) lp.setBlurBehindRadius(0)
+            diag(if (requested) "pill backdrop blur unavailable; translucent fallback" else "pill backdrop blur disabled")
+        }
+    }
+
+    private fun pillLocalBlurSurface(): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = dp(pillStyle().cornerDp).toFloat()
+        setColor(0x01FFFFFF)
+    }
+
+    /** A separate, rounded window lets Android clip backdrop blur to the pill bounds. */
+    private fun createPillLocalBlurBeforeMainWindow() {
+        if (!prefs.getBoolean("pillLocalBlur", false) || pillLocalBlurDialog != null) return
+        registerPillLocalBlurListener()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            !runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)) {
+            diag("pill-only blur unavailable; using translucent pill surface")
+            return
+        }
+        runCatching {
+            val dialog = Dialog(uiCtx, android.R.style.Theme_Translucent_NoTitleBar).apply {
+                setCancelable(false)
+                setCanceledOnTouchOutside(false)
+                setContentView(View(uiCtx), ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                ))
+            }
+            val window = dialog.window ?: error("pill blur window unavailable")
+            window.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    (if (prefs.getBoolean("showOnLockScreen", true))
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED else 0)
+            )
+            window.setDimAmount(0f)
+            window.setBackgroundDrawable(pillLocalBlurSurface())
+            pillLocalBlurDialog = dialog
+            dialog.show()
+            window.setBackgroundBlurRadius(dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(10, 100)))
+            val attributes = window.attributes
+            attributes.gravity = Gravity.TOP or Gravity.LEFT
+            attributes.width = 1
+            attributes.height = 1
+            attributes.x = 0
+            attributes.y = 0
+            window.attributes = attributes
+            diag("pill-only blur window added")
+        }.onFailure { error ->
+            destroyPillLocalBlur(removeListener = false)
+            diag("pill-only blur unavailable: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun attachPillLocalBlurSync(overlayRoot: View) {
+        if (!prefs.getBoolean("pillLocalBlur", false) || pillLocalBlurDialog == null) return
+        val observer = overlayRoot.viewTreeObserver
+        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+            syncPillLocalBlurBounds()
+            true
+        }
+        pillLocalBlurObserver = observer
+        pillLocalBlurPreDrawListener = listener
+        observer.addOnPreDrawListener(listener)
+        syncPillLocalBlurBounds(force = true)
+    }
+
+    private fun syncPillLocalBlurBounds(force: Boolean = false) {
+        val surface = pill ?: return
+        val dialog = pillLocalBlurDialog ?: return
+        if (!surface.isAttachedToWindow || surface.width <= 0 || surface.height <= 0) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastPillLocalBlurSyncAt < 32L) return
+        lastPillLocalBlurSyncAt = now
+        val location = IntArray(2)
+        surface.getLocationOnScreen(location)
+        val bounds = Rect(location[0], location[1], location[0] + surface.width, location[1] + surface.height)
+        if (!force && bounds == pillLocalBlurBounds) return
+        val window = dialog.window ?: return
+        val attributes = window.attributes
+        attributes.gravity = Gravity.TOP or Gravity.LEFT
+        attributes.x = bounds.left
+        attributes.y = bounds.top
+        attributes.width = bounds.width().coerceAtLeast(1)
+        attributes.height = bounds.height().coerceAtLeast(1)
+        window.attributes = attributes
+        pillLocalBlurBounds.set(bounds)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val radius = if (runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)) {
+                dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(10, 100))
+            } else 0
+            runCatching { window.setBackgroundBlurRadius(radius) }
+        }
+    }
+
+    private fun registerPillLocalBlurListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || crossWindowBlurListener != null) return
+        val listener = Consumer<Boolean> { enabled ->
+            uiPost {
+                if (!prefs.getBoolean("pillLocalBlur", false)) return@uiPost
+                if (enabled && pillLocalBlurDialog == null) {
+                    // Rebuild so the newly-created blur window is placed below the main pill.
+                    rebuildOverlay()
+                    return@uiPost
+                }
+                val radius = if (enabled) dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(10, 100)) else 0
+                runCatching { pillLocalBlurDialog?.window?.setBackgroundBlurRadius(radius) }
+                if (!enabled) diag("pill-only blur disabled by system; using translucent surface")
+                syncPillLocalBlurBounds(force = true)
+            }
+        }
+        crossWindowBlurListener = listener
+        runCatching { wm.addCrossWindowBlurEnabledListener(uiCtx.mainExecutor, listener) }
+            .onFailure {
+                crossWindowBlurListener = null
+                diag("pill-only blur system listener unavailable")
+            }
+    }
+
+    private fun destroyPillLocalBlur(removeListener: Boolean = true) {
+        val observer = pillLocalBlurObserver
+        val listener = pillLocalBlurPreDrawListener
+        if (observer?.isAlive == true && listener != null) {
+            runCatching { observer.removeOnPreDrawListener(listener) }
+        }
+        pillLocalBlurObserver = null
+        pillLocalBlurPreDrawListener = null
+        pillLocalBlurDialog?.let { runCatching { it.dismiss() } }
+        pillLocalBlurDialog = null
+        pillLocalBlurBounds.setEmpty()
+        lastPillLocalBlurSyncAt = 0L
+        if (removeListener) {
+            crossWindowBlurListener?.let { listenerToRemove ->
+                if (this::wm.isInitialized && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { wm.removeCrossWindowBlurEnabledListener(listenerToRemove) }
+                }
+            }
+            crossWindowBlurListener = null
+        }
     }
 
     private fun widgetActive(): Boolean {
@@ -2178,6 +2508,9 @@ class CapsuleService : NotificationListenerService() {
         "liquid_morph" -> 0.72f
         "continuity" -> 0.80f
         "settling_dock" -> 0.90f
+        "camera_unfold" -> 0.78f
+        "soft_glide" -> 0.92f
+        "elastic_edge" -> 0.74f
         else -> 0.66f
     }
 
@@ -2185,6 +2518,9 @@ class CapsuleService : NotificationListenerService() {
         "liquid_morph" -> 16
         "continuity" -> 14
         "settling_dock" -> 22
+        "camera_unfold" -> 20
+        "soft_glide" -> 8
+        "elastic_edge" -> 22
         else -> 18
     }).toFloat()
 
@@ -2199,6 +2535,7 @@ class CapsuleService : NotificationListenerService() {
         "liquid_morph" -> (profile.dampingRatio * 0.91f).coerceAtLeast(0.58f)
         "continuity" -> profile.dampingRatio
         "settling_dock" -> (profile.dampingRatio * 1.04f).coerceAtMost(1.25f)
+        "camera_unfold", "soft_glide", "elastic_edge" -> profile.dampingRatio
         else -> (profile.dampingRatio * 0.84f).coerceAtLeast(0.58f)
     }
 
@@ -2395,6 +2732,7 @@ class CapsuleService : NotificationListenerService() {
             MotionEvent.ACTION_DOWN -> {
                 notificationBubbleDownX = event.rawX
                 notificationBubbleDownY = event.rawY
+                notificationBubbleGestureKey = notificationBubbleKey
                 notificationBubbleSwiping = false
                 return true
             }
@@ -2419,12 +2757,19 @@ class CapsuleService : NotificationListenerService() {
                 if (!notificationBubbleSwiping) {
                     notificationBubble.performClick()
                 } else if (abs(dx) >= dp(36) && abs(dx) > abs(dy)) {
-                    dismissMediaNotification(notificationBubbleKey)
-                } else if (dy >= dp(28)) {
-                    notificationQueue.values.lastOrNull()?.let { latest ->
-                        mediaNotificationKey = latest.key
-                        openMediaNotification()
-                    }
+                    dismissMediaNotification(notificationBubbleGestureKey ?: notificationBubbleKey)
+                    notificationBubble.translationX = 0f
+                    notificationBubble.scaleX = 1f
+                    notificationBubble.scaleY = 1f
+                } else if (dy >= dp(18) && abs(dy) > abs(dx) * 1.1f) {
+                    // The bubble sits in the side slot; pass its own displayed notification
+                    // through to the main pill instead of resolving a possibly newer queue item.
+                    val key = notificationBubbleGestureKey ?: notificationBubbleKey
+                    notificationBubble.translationX = 0f
+                    notificationBubble.scaleX = 1f
+                    notificationBubble.scaleY = 1f
+                    notificationBubble.alpha = 1f
+                    openNotificationBubble(key)
                 } else {
                     notificationSpringX.retarget(0f)
                     notificationSpringScale.retarget(1f)
@@ -2433,10 +2778,12 @@ class CapsuleService : NotificationListenerService() {
                     if (notificationSpringActive) postSpringFrame()
                 }
                 notificationBubbleSwiping = false
+                notificationBubbleGestureKey = null
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 notificationBubbleSwiping = false
+                notificationBubbleGestureKey = null
                 notificationSpringX.snapTo(notificationBubble.translationX)
                 notificationSpringScale.snapTo(notificationBubble.scaleX)
                 notificationSpringAlpha.snapTo(notificationBubble.alpha)
@@ -2528,12 +2875,13 @@ class CapsuleService : NotificationListenerService() {
 
     private fun focusActivity(kind: CapsuleActivityKind, expand: Boolean) {
         val state = presentationState()
-        if (kind != state.secondary && kind.id != focusedActivityId) return
+        if (kind != state.foreground && kind != state.secondary && kind.id != focusedActivityId) return
         focusedActivityId = kind.id
         userFocusedNotification = false
         suppressedActivityBubbleKey = null
         handler.removeCallbacks(collapse)
         if (expand) setExpanded(true) else applyVisibility()
+        diag("pill activity focus requested=${kind.id} winner=${activityWinner()} expanded=$expanded")
     }
 
     private fun hideActivityBubbleForCurrentEvent() {
@@ -2547,7 +2895,7 @@ class CapsuleService : NotificationListenerService() {
             MotionEvent.ACTION_DOWN -> {
                 activityBubbleTouchDownX = event.rawX
                 activityBubbleTouchDownY = event.rawY
-                activityBubbleTouchDownKind = presentationState().secondary
+                activityBubbleTouchDownKind = CapsuleActivityKind.entries.firstOrNull { it.id == activityBubbleKey }
                 activityBubbleSwiping = false
                 return true
             }
@@ -2569,13 +2917,13 @@ class CapsuleService : NotificationListenerService() {
             MotionEvent.ACTION_UP -> {
                 val dx = event.rawX - activityBubbleTouchDownX
                 val dy = event.rawY - activityBubbleTouchDownY
-                val kind = activityBubbleTouchDownKind ?: presentationState().secondary
+                val kind = activityBubbleTouchDownKind
                 springBubbleX.snapTo(activityBubble.translationX)
                 springBubbleScale.snapTo(activityBubble.scaleX)
                 springBubbleAlpha.snapTo(activityBubble.alpha)
                 animatePress(1f)
                 if (!activityBubbleSwiping) {
-                    activityBubble.performClick()
+                    if (kind != null) activityBubble.performClick()
                 } else if (abs(dx) > abs(dy) && abs(dx) >= dp(28)) {
                     activityBubbleTouchDownKind = null
                     if (dx < 0f) kind?.let { focusActivity(it, expand = false) }
@@ -2758,10 +3106,12 @@ class CapsuleService : NotificationListenerService() {
     // Rebuilds the pill, used when the phone rotates so the landscape position applies
     private fun rebuildOverlay() {
         if (root == null) return
+        val wasExpanded = expanded
+        destroyPillLocalBlur()
         root?.let { v -> runCatching { wm.removeView(v) } }
         root = null
         pill = null
-        expanded = callKeepsOpen()
+        expanded = wasExpanded || callKeepsOpen()
         hiddenByApp = false
         buildOverlay()
         msm?.let { pickController(it.getActiveSessions(ComponentName(this, CapsuleService::class.java))) }
@@ -2844,13 +3194,52 @@ class CapsuleService : NotificationListenerService() {
     // ---------- touch and gestures ----------
 
     private fun touchInsideVisibleView(view: View?, rawX: Float, rawY: Float): Boolean {
-        if (view == null || !view.isShown || view.width <= 0 || view.height <= 0) return false
+        if (view == null || !view.isShown || view.alpha <= 0.05f || view.width <= 0 || view.height <= 0) return false
         val location = IntArray(2)
         view.getLocationOnScreen(location)
         val scaledWidth = view.width * view.scaleX.coerceAtLeast(0f)
         val scaledHeight = view.height * view.scaleY.coerceAtLeast(0f)
         return rawX >= location[0] && rawX <= location[0] + scaledWidth &&
             rawY >= location[1] && rawY <= location[1] + scaledHeight
+    }
+
+    private fun companionGestureSurfaceAt(rawX: Float, rawY: Float): View? = when {
+        ::notificationBubble.isInitialized && notificationBubbleSlotActive &&
+            touchInsideVisibleView(notificationBubble, rawX, rawY) -> notificationBubble
+        ::activityBubble.isInitialized && activityBubbleSlotActive &&
+            touchInsideVisibleView(activityBubble, rawX, rawY) -> activityBubble
+        else -> null
+    }
+
+    private fun dispatchCompanionTouch(target: View, event: MotionEvent) {
+        // Both handlers deliberately use raw screen coordinates; forwarding the original
+        // event avoids converting it against bounds which may change during the gesture.
+        when (target) {
+            notificationBubble -> onNotificationBubbleTouch(event)
+            activityBubble -> onActivityBubbleTouch(event)
+        }
+    }
+
+    private fun cancelMainGestureForCompanion(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        gestures.onTouchEvent(cancel)
+        cancel.recycle()
+        resetMainGestureState()
+        if (pressSpringActive || pill?.scaleX != 1f) animatePress(1f)
+    }
+
+    private fun resetMainGestureState() {
+        tapGestureOwnerCaptured = false
+        tapGestureOwnerId = null
+        expandGestureActivityId = null
+        expandingBySwipe = false
+        expandSwipeCaptured = false
+        expandSwipeDelegatedToChild = false
+        interceptingPillDownSwipe = false
+        swiping = false
+        swipeTracker?.recycle()
+        swipeTracker = null
     }
 
     /** Companion pills and the count badge own their gestures; never route them as main-pill drags. */
@@ -2913,6 +3302,7 @@ class CapsuleService : NotificationListenerService() {
                 val returnedUp = dy <= dp(3)
                 val gestureOwner = mainPillSwipeOwner()
                 if (shouldCapturePillDownSwipe(dx, dy, gestureOwner)) {
+                    diag("pill main swipe owner=$gestureOwner")
                     expandingBySwipe = true
                     expandSwipeCaptured = true
                     openMainPillOwnerAfterDownSwipe(gestureOwner)
@@ -3753,16 +4143,25 @@ class CapsuleService : NotificationListenerService() {
         applyVisibility()
     }
 
-    private fun openMediaNotification() {
-        val item = currentMediaNotification() ?: return
+    private fun openNotificationBubble(key: String?) {
+        // A gesture on a removed item must not silently select a newer item or
+        // expand the currently winning charging/media activity instead.
+        val item = if (key != null) notificationQueue[key] else currentMediaNotification() ?: pending
+        if (item == null) {
+            diag("pill notification open cancelled: selected item unavailable")
+            return
+        }
         mediaNotificationKey = item.key
         handler.removeCallbacks(collapse)
         mediaNotificationExpanded = false
         focusNotifications()
         presentNotif(item, 2)
         setExpanded(true)
+        diag("pill notification open winner=${activityWinner()} expanded=$expanded")
         armNotifTimer()
     }
+
+    private fun openMediaNotification() = openNotificationBubble(currentMediaNotification()?.key)
 
     private fun dismissMediaNotification(key: String? = null) {
         val item = (if (key == null) currentMediaNotification() else notificationQueue[key]) ?: return
@@ -3892,7 +4291,9 @@ class CapsuleService : NotificationListenerService() {
         pillEdgeAnimator?.cancel()
         val style = pillStyle()
         val base = if (prefs.getBoolean("blur", false) && style.id == "capsule") 0x66FFFFFF else style.outline
-        if (!motionEnabled() || animationStyle == "settling_dock") {
+        if (!motionEnabled() || animationStyle in setOf(
+                "settling_dock", "camera_unfold", "soft_glide", "elastic_edge"
+            )) {
             surface.setStroke(dp(1), base)
             return
         }
@@ -4153,7 +4554,10 @@ class CapsuleService : NotificationListenerService() {
 
     private fun pillAnimationStyle(): String =
         (prefs.getString("pillAnimationStyle", "continuity") ?: "continuity").let {
-            if (it in setOf("liquid_morph", "continuity", "settling_dock", "capsule_spring")) it else "continuity"
+            if (it in setOf(
+                    "liquid_morph", "continuity", "settling_dock", "capsule_spring",
+                    "camera_unfold", "soft_glide", "elastic_edge"
+                )) it else "continuity"
         }
 
     // Respect the legacy animation switch, reduced motion, and Android's system animator setting.
@@ -4165,7 +4569,9 @@ class CapsuleService : NotificationListenerService() {
 
     // Each visible part of the pill grows in from slightly small and blurry, one after another
     private fun staggerIn() {
-        if (pillAnimationStyle() == "settling_dock") {
+        val style = pillAnimationStyle()
+        val restrained = style in setOf("camera_unfold", "soft_glide", "elastic_edge")
+        if (style == "settling_dock") {
             settlingDockEntrance()
             return
         }
@@ -4182,6 +4588,7 @@ class CapsuleService : NotificationListenerService() {
                 blurAnimators.remove(v)?.cancel()
                 if (android.os.Build.VERSION.SDK_INT >= 31) v.setRenderEffect(null)
                 v.alpha = 1f
+                v.translationY = 0f
                 v.scaleX = 1f
                 v.scaleY = 1f
             }
@@ -4200,25 +4607,61 @@ class CapsuleService : NotificationListenerService() {
             blurAnimators.remove(v)?.cancel()
             if (android.os.Build.VERSION.SDK_INT >= 31) v.setRenderEffect(null)
             v.alpha = 1f
+            v.translationY = 0f
             v.scaleX = 1f
             v.scaleY = 1f
             if (v.visibility != View.VISIBLE) continue
             // Content can change rapidly (for example, a notification arriving during music playback).
             // Reset before starting the new entrance so two transitions never compete.
-            val delay = 40L + k * 25L
+            val delay = when (style) {
+                "camera_unfold" -> (if (expanded) 65L else 12L) + k * 16L
+                "soft_glide" -> k * 8L
+                "elastic_edge" -> k * 12L
+                else -> 40L + k * 25L
+            }
             k++
             v.alpha = 0f
-            v.scaleX = 0.85f
-            v.scaleY = 0.85f
-            v.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(delay)
-                .setDuration(300)
-                .setInterpolator(android.view.animation.OvershootInterpolator(1.05f))
-                .start()
-            blurIn(v, delay)
+            if (restrained) {
+                val initialScale = if (style == "camera_unfold") 0.985f else 1f
+                v.scaleX = initialScale
+                v.scaleY = initialScale
+                v.translationY = when (style) {
+                    "camera_unfold" -> dp(if (expanded) 5 else -2).toFloat()
+                    "soft_glide" -> dp(2).toFloat()
+                    else -> 0f
+                }
+                val duration = when (style) {
+                    "camera_unfold" -> 210L
+                    "soft_glide" -> 170L
+                    else -> 190L
+                }
+                val interpolator = when (style) {
+                    "camera_unfold" -> android.view.animation.DecelerateInterpolator(1.25f)
+                    "soft_glide" -> android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                    else -> android.view.animation.DecelerateInterpolator(1.15f)
+                }
+                v.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setStartDelay(delay)
+                    .setDuration(duration)
+                    .setInterpolator(interpolator)
+                    .start()
+            } else {
+                v.scaleX = 0.85f
+                v.scaleY = 0.85f
+                v.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setStartDelay(delay)
+                    .setDuration(300)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.05f))
+                    .start()
+                blurIn(v, delay)
+            }
         }
     }
 
@@ -4355,12 +4798,11 @@ class CapsuleService : NotificationListenerService() {
         val textWidth = (expandedTargetWidth() - iconHeight - dp(28)).coerceAtLeast(dp(72))
         val titleHeight = notificationTextHeight(title, textWidth, 1)
         val bodyLineHeight = notificationTextHeight(subtitle, textWidth, 1).coerceAtLeast(dp(12))
-        val hasActionRow = notifLevel >= 2 && (
-            notifActions.isNotEmpty() ||
-                (replyAction != null && prefs.getBoolean("replyChips", true))
-            )
-        val actionHeight = if (hasActionRow) dp(52) else 0
-        val actionGap = if (hasActionRow) dp(6) else 0
+        val hasActionRow = notifLevel >= 2 && notifActions.isNotEmpty()
+        val hasReplyRow = notifLevel >= 2 && replyAction != null && prefs.getBoolean("replyChips", true)
+        val actionHeight = (if (hasActionRow) dp(prefs.getInt("notifActionSize", 48).coerceIn(44, 60)) else 0) +
+            (if (hasReplyRow) dp(prefs.getInt("quickReplySize", 48).coerceIn(44, 60)) else 0)
+        val actionGap = if (hasActionRow && hasReplyRow) dp(4) else if (hasActionRow || hasReplyRow) dp(6) else 0
         val breathingRoom = dp(16)
         val headerBase = maxOf(iconHeight, titleHeight)
         val safeMinimum = headerBase + bodyLineHeight + actionHeight + actionGap + breathingRoom
@@ -4972,36 +5414,58 @@ class CapsuleService : NotificationListenerService() {
             r.addView(iv)
             snapView = iv
             snapBitmap = bmp
-            val transitionDuration = if (collapse) when (prefs.getInt("springPreset", 1)) {
-                0 -> 260L
-                2 -> 440L
-                else -> 340L
-            } else 140L
-            val finalScale = if (collapse) 0.92f else 0.88f
+            val animationStyle = pillAnimationStyle()
+            val transitionDuration = when (animationStyle) {
+                "camera_unfold" -> if (collapse) 440L else 120L
+                "soft_glide" -> if (collapse) 190L else 120L
+                "elastic_edge" -> if (collapse) 280L else 130L
+                else -> if (collapse) when (prefs.getInt("springPreset", 1)) {
+                    0 -> 260L
+                    2 -> 440L
+                    else -> 340L
+                } else 140L
+            }
+            val finalScale = when (animationStyle) {
+                "camera_unfold" -> if (collapse) 0.97f else 0.98f
+                "soft_glide" -> if (collapse) 0.99f else 0.98f
+                "elastic_edge" -> if (collapse) 0.96f else 0.98f
+                else -> if (collapse) 0.92f else 0.88f
+            }
+            val snapshotInterpolator = when (animationStyle) {
+                "camera_unfold" -> android.view.animation.DecelerateInterpolator(1.1f)
+                "soft_glide" -> android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                else -> android.view.animation.AccelerateInterpolator(1.1f)
+            }
             iv.animate()
                 .alpha(0f)
                 .scaleX(finalScale)
                 .scaleY(if (anchorCollapseToTop) 1f else finalScale)
                 .setDuration(transitionDuration)
-                .setInterpolator(android.view.animation.AccelerateInterpolator(1.1f))
+                .setInterpolator(snapshotInterpolator)
                 .withEndAction { clearSnapshot(iv) }
                 .start()
-            snapBlurAnimator = ValueAnimator.ofFloat(0.1f, 8f).apply {
-                duration = transitionDuration
-                addUpdateListener {
-                    if (snapView !== iv || !iv.isAttachedToWindow) return@addUpdateListener
-                    val radius = it.animatedValue as Float
-                    iv.setRenderEffect(
-                        android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
-                    )
-                }
-                addListener(object : android.animation.AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: android.animation.Animator) {
-                        if (snapBlurAnimator === animation) snapBlurAnimator = null
-                        if (snapView === iv && android.os.Build.VERSION.SDK_INT >= 31) iv.setRenderEffect(null)
+            if (animationStyle in setOf("camera_unfold", "soft_glide", "elastic_edge")) {
+                snapBlurAnimator?.cancel()
+                snapBlurAnimator = null
+                iv.setRenderEffect(null)
+            } else {
+                snapBlurAnimator = ValueAnimator.ofFloat(0.1f, 8f).apply {
+                    duration = transitionDuration
+                    addUpdateListener {
+                        if (snapView !== iv || !iv.isAttachedToWindow) return@addUpdateListener
+                        val radius = it.animatedValue as Float
+                        iv.setRenderEffect(
+                            android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
+                        )
                     }
-                })
-                start()
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            if (snapBlurAnimator === animation) snapBlurAnimator = null
+                            if (snapView === iv && android.os.Build.VERSION.SDK_INT >= 31) iv.setRenderEffect(null)
+                        }
+                    })
+                    start()
+                }
             }
         }
     }
@@ -5192,7 +5656,10 @@ class CapsuleService : NotificationListenerService() {
 
     private var panelOpen = false
     private var panelRoot: FrameLayout? = null
+    private var panelCard: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var panelAppearanceSignature = ""
+    private var panelGridSignature = ""
     private var panelAnim: ValueAnimator? = null
     private var panelLeaving: FrameLayout? = null   // a panel that is still shrinking back into the pill
     private var panelDraggingMusic = false
@@ -5354,6 +5821,7 @@ class CapsuleService : NotificationListenerService() {
         private val animationOn: () -> Boolean = { true },
         private val remainderThickness: () -> Int = { 2 },
         private val remainderTint: () -> Int = { 0xFF777777.toInt() },
+        private val waveRemainderGap: () -> Int = { 2 },
         private val waveCycleDurationMs: () -> Long = { 6_980L },
         private val referenceRingSizeDp: () -> Int = { 48 },
         private val sharedWavePhase: (() -> Float)? = null
@@ -5798,6 +6266,7 @@ class CapsuleService : NotificationListenerService() {
                 thicknessDp = ringThickness(),
                 remainderThicknessDp = remainderThickness(),
                 remainderColor = remainderTint(),
+                waveRemainderGapDp = waveRemainderGap(),
                 waveHeightPercent = waveHeight(),
                 innerWaveSpacingPercent = innerWaveSpacing(),
                 edgeSoftnessPercent = waveSoftness(),
@@ -5949,10 +6418,13 @@ class CapsuleService : NotificationListenerService() {
             // Same coordinates as the pill window, so the panel lines up directly under it
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
-        if (prefs.getBoolean("blur", false)) blurParams(params, prefs.getInt("blurRadius", 40))
+        applyPinnedPanelWindowEffects(params)
         card.alpha = 0f   // hidden until the grow animation starts, so nothing flashes
         panelRoot = root
+        panelCard = card
         panelParams = params
+        panelAppearanceSignature = ""
+        panelGridSignature = ""
         panelOpen = true
         wm.addView(root, params)
         // Once the panel has been measured, grow it out of the pill
@@ -6031,7 +6503,10 @@ class CapsuleService : NotificationListenerService() {
         handler.removeCallbacks(panelTick)
         val v = panelRoot
         panelRoot = null
+        panelCard = null
         panelParams = null
+        panelAppearanceSignature = ""
+        panelGridSignature = ""
         if (v == null) return
         if (animate && v.isAttachedToWindow && v.getChildAt(0).width > 0) {
             shrinkPanel(v)
@@ -6040,34 +6515,74 @@ class CapsuleService : NotificationListenerService() {
         }
     }
 
-    private fun panelBackground() = themedSurface(28)
+    private fun panelSurfaceMode() = (prefs.getString("pinnedPanelSurface", "theme") ?: "theme")
+        .takeIf { it in setOf("theme", "transparent", "custom") } ?: "theme"
 
-    // Match the pill's opt-in compositor blur for the expanded panel. Android may disable
-    // cross-window blur dynamically; the tinted panel background is always retained.
-    private fun blurParams(params: WindowManager.LayoutParams, radius: Int) {
-        params.flags = params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()
-        params.dimAmount = 0f
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val supported = runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
-            if (supported) {
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                params.setBlurBehindRadius(dp(radius.coerceIn(10, 100)))
-                diag("panel glass: compositor blur enabled")
-            } else {
-                params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                params.setBlurBehindRadius(0)
-                diag("panel glass: blur unavailable; tinted fallback")
+    private fun pinnedPanelCustomColor(): Int = prefs.getInt("pinnedPanelCustomColor", 0xDD20262D.toInt())
+
+    private fun colorWithAlpha(color: Int, alpha: Int): Int =
+        android.graphics.Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun panelBackground(): GradientDrawable {
+        val style = pillStyle()
+        val mode = panelSurfaceMode()
+        if (mode == "theme") return themedSurface(28)
+        val opacity = prefs.getInt("pinnedPanelOpacity", 90).coerceIn(15, 100)
+        return GradientDrawable().apply {
+            cornerRadius = dp(40).toFloat()
+            when (mode) {
+                "transparent" -> {
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), colorWithAlpha(style.outline, 150))
+                }
+                "custom" -> {
+                    val color = pinnedPanelCustomColor()
+                    setColor(colorWithAlpha(color, Color.alpha(color) * opacity / 100))
+                    setStroke(dp(1), style.outline)
+                }
+                else -> setColor(Color.TRANSPARENT)
             }
+        }
+    }
+
+    private fun applyPinnedPanelWindowEffects(params: WindowManager.LayoutParams) {
+        val blur = prefs.getBoolean("pinnedBackdropBlur", prefs.getBoolean("blur", false))
+        val dim = prefs.getBoolean("pinnedDimEnabled", false)
+        val dimAmount = prefs.getInt("pinnedDimAmount", 30).coerceIn(0, 70) / 100f
+        if (dim && dimAmount > 0f) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            params.dimAmount = dimAmount
+        } else {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()
+            params.dimAmount = 0f
+        }
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
+        if (blur && supported) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            params.setBlurBehindRadius(dp(prefs.getInt("pinnedBlurRadius", prefs.getInt("blurRadius", 40)).coerceIn(10, 100)))
         } else {
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setBlurBehindRadius(0)
         }
     }
 
     private fun pinnedRows() = prefs.getInt("pinnedRows", 2).coerceIn(1, 4)
+    private fun pinnedColumns() = prefs.getInt("pinnedColumns", 4).coerceIn(1, 4)
 
+    // Rows are the target density; columns are the user's upper limit. If a smaller grid
+    // would hide selected apps, it grows vertically so every pinned app remains reachable.
     private fun panelCols(): Int {
-        val rows = pinnedRows()
-        return ((pinnedPackages().size + rows - 1) / rows).coerceAtLeast(1).coerceAtMost(8)
+        val count = pinnedPackages().size
+        if (count == 0) return pinnedColumns()
+        val columnsNeededForTargetRows = (count + pinnedRows() - 1) / pinnedRows()
+        return minOf(pinnedColumns(), columnsNeededForTargetRows.coerceAtLeast(1)).coerceAtMost(count)
+    }
+
+    private fun panelRows(): Int {
+        val count = pinnedPackages().size
+        if (count == 0) return pinnedRows()
+        return maxOf(pinnedRows().coerceAtMost(count), (count + panelCols() - 1) / panelCols())
     }
 
     /** The old control center is now a focused pinned-app launcher, opened from the pill. */
@@ -6087,7 +6602,7 @@ class CapsuleService : NotificationListenerService() {
         })
         pTiles = GridLayout(uiCtx).apply {
             columnCount = panelCols()
-            rowCount = pinnedRows()
+            rowCount = panelRows()
             useDefaultMargins = false
         }
         card.addView(pTiles)
@@ -6199,7 +6714,7 @@ class CapsuleService : NotificationListenerService() {
             compoundDrawablePadding = dp(3)
             setCompoundDrawablesRelative(null, tileIcon(id), null, null)
             background = GradientDrawable().apply {
-                setColor(0x33FFFFFF)
+                setColor(panelTileFill())
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), if (prefs.getBoolean("blur", false)) 0x44FFFFFF else 0x00000000)
             }
@@ -6226,7 +6741,7 @@ class CapsuleService : NotificationListenerService() {
         pTiles.removeAllViews()
         pTiles.columnCount = panelCols()
         val apps = pinnedPackages().map { "app:$it" }
-        pTiles.rowCount = pinnedRows()
+        pTiles.rowCount = panelRows()
         if (apps.isEmpty()) {
             val empty = TextView(uiCtx).apply {
                 text = "No pinned apps yet. Choose apps in Capsule Lite settings."
@@ -6235,7 +6750,7 @@ class CapsuleService : NotificationListenerService() {
                 gravity = Gravity.CENTER
                 setPadding(dp(16), dp(18), dp(16), dp(18))
                 layoutParams = GridLayout.LayoutParams(
-                    GridLayout.spec(0, pinnedRows()), GridLayout.spec(0, panelCols(), 1f)
+                    GridLayout.spec(0, panelRows()), GridLayout.spec(0, panelCols(), 1f)
                 ).apply { width = -1 }
             }
             pTiles.addView(empty)
@@ -6250,7 +6765,7 @@ class CapsuleService : NotificationListenerService() {
             if (id.startsWith("app:")) {
                 v.setTextColor(pillStyle().primary)
                 (v.background as? GradientDrawable)?.apply {
-                    setColor(pillStyle().control)
+                    setColor(panelTileFill())
                     setStroke(dp(1), pillStyle().outline)
                 }
             }
@@ -6259,7 +6774,41 @@ class CapsuleService : NotificationListenerService() {
 
     private fun refreshPanel() {
         if (!panelOpen) return
-        refreshPanelTiles()
+        val gridSignature = listOf(
+            pinnedPackages().joinToString(","), pinnedRows(), pinnedColumns(), prefs.getInt("pinnedIconSize", 32)
+        ).joinToString("|")
+        if (gridSignature != panelGridSignature) {
+            panelGridSignature = gridSignature
+            buildTiles()
+        } else {
+            refreshPanelTiles()
+        }
+        val blurEnabled = prefs.getBoolean("pinnedBackdropBlur", prefs.getBoolean("blur", false))
+        val dimEnabled = prefs.getBoolean("pinnedDimEnabled", false)
+        val surfaceSignature = listOf(
+            panelSurfaceMode(), prefs.getInt("pinnedPanelCustomColor", 0xDD20262D.toInt()),
+            prefs.getInt("pinnedPanelOpacity", 90), prefs.getString("theme", "capsule"),
+            prefs.getBoolean("blur", false), blurEnabled,
+            prefs.getInt("pinnedBlurRadius", prefs.getInt("blurRadius", 40)), dimEnabled,
+            prefs.getInt("pinnedDimAmount", 30)
+        ).joinToString("|")
+        if (surfaceSignature != panelAppearanceSignature) {
+            panelCard?.background = panelBackground()
+            panelParams?.let { params ->
+                applyPinnedPanelWindowEffects(params)
+                panelRoot?.takeIf { it.isAttachedToWindow }?.let { runCatching { wm.updateViewLayout(it, params) } }
+            }
+            panelAppearanceSignature = surfaceSignature
+        }
+    }
+
+    private fun panelTileFill(): Int = when (panelSurfaceMode()) {
+        "transparent" -> colorWithAlpha(pillStyle().control, 110)
+        "custom" -> {
+            val color = pinnedPanelCustomColor()
+            colorWithAlpha(color, (Color.alpha(color) * prefs.getInt("pinnedPanelOpacity", 90).coerceIn(15, 100) * 0.58f).toInt())
+        }
+        else -> pillStyle().control
     }
 
     // ---------- quick settings grid ----------
@@ -6433,6 +6982,7 @@ class CapsuleService : NotificationListenerService() {
     /** Resolves the current Capsule event and renders its compact or expanded content. */
     private fun applyVisibility() {
         if (pill == null) return
+        applyNotificationControlAppearance()
         root?.visibility = View.VISIBLE
         if (::lp.isInitialized && root?.isAttachedToWindow == true &&
             lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0) {
@@ -6711,7 +7261,9 @@ class CapsuleService : NotificationListenerService() {
         }
 
         chips.forEach { it.visibility = vis(replyOn) }
-        notificationActionsScroll.visibility = vis(replyOn || actionOn || queueNavOn)
+        quickReplyButtonsScroll.visibility = vis(replyOn)
+        notificationActionsScroll.visibility = vis(actionOn)
+        notificationNavigationScroll.visibility = vis(queueNavOn)
         replyRow.visibility = vis(replyOn || actionOn || queueNavOn)
         actionBtns.forEachIndexed { i, b ->
             b.text = notifActions.getOrNull(i)?.title?.toString() ?: ""
@@ -6904,6 +7456,12 @@ class CapsuleService : NotificationListenerService() {
                 val now = SystemClock.uptimeMillis()
                 updateProgress()
                 updateLiveChronometer()
+                if (prefs.getBoolean("mapsInfo", true) &&
+                    (MapsNav.active || mapsNavKeys.isNotEmpty()) &&
+                    now - lastMapsNotificationReconcileAt >= 15_000L) {
+                    lastMapsNotificationReconcileAt = now
+                    reconcileMapsNavigationFromActiveNotifications("periodic recovery")
+                }
                 if (MapsNav.active && !MapsNav.notifAlive && now - MapsNav.lastSeen > 10000) MapsNav.active = false
                 checkMapsManeuver()
                 updateCallState()
@@ -7079,6 +7637,30 @@ class CapsuleService : NotificationListenerService() {
 
     // Reads what Maps' navigation notification shows: its texts, and the turn arrow picture.
     // Returns true when navigation details were found.
+    private fun reconcileMapsNavigationFromActiveNotifications(reason: String) {
+        if (root == null || !prefs.getBoolean("mapsInfo", true)) return
+        val active = runCatching { activeNotifications?.toList() }.getOrNull() ?: run {
+            diag("Maps recovery scan unavailable ($reason)")
+            return
+        }
+        val maps = active.filter { it.packageName == CapsulePrefs.MAPS_PKG }
+        val navigation = maps.filter {
+            it.isOngoing || it.notification.category == Notification.CATEGORY_NAVIGATION
+        }
+        mapsKeys.clear()
+        mapsKeys.addAll(maps.map { it.key })
+        mapsNavKeys.clear()
+        mapsNavKeys.addAll(navigation.map { it.key })
+        MapsNav.notifAlive = navigation.isNotEmpty()
+        val latest = navigation.maxByOrNull { it.postTime }
+        if (latest != null) runCatching { feedMaps(latest.notification) }
+        diag("Maps state reconciled ($reason): active=${navigation.size}")
+        uiPost {
+            refreshMedia()
+            applyVisibility()
+        }
+    }
+
     private fun feedMaps(n: Notification): Boolean {
         val texts = mutableListOf<String>()
         var arrow: Bitmap? = null
@@ -7438,7 +8020,9 @@ class CapsuleService : NotificationListenerService() {
                 return@uiPost
             }
             if (!prefs.getBoolean("notifAutoExpand", true)) return@uiPost   // kept for a tap on the pill
-            presentNotif(p, 1)
+            val actionsAvailable = p.actions.isNotEmpty() ||
+                (p.reply != null && prefs.getBoolean("replyChips", true))
+            presentNotif(p, if (actionsAvailable) 2 else 1)
             setExpanded(true)
             armNotifTimer()
         }

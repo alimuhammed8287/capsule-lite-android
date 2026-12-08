@@ -104,7 +104,17 @@ internal data class CapsuleMotionProfile(
                 else -> Triple(0.42f, 0.50f, 0.84f)
             }
             if (style == "settling_dock") return CapsuleMotionProfile(0.52f, 0.58f, 0.96f)
-            val (width, height, damping) = base
+            val (baseWidth, baseHeight, baseDamping) = base
+            val (width, height, damping) = when (style) {
+                // Let the capsule widen ahead of its downward reveal. Swapping the axes on close
+                // makes the motion run back toward the same camera-side anchor.
+                "camera_unfold" -> Triple(baseWidth * 0.74f, baseHeight * 1.36f, 0.96f)
+                // A nearly critical spring keeps the surface calm and avoids visible bounce.
+                "soft_glide" -> Triple(baseWidth * 0.92f, baseHeight * 0.96f, 1.12f)
+                // A restrained underdamped shell gives the edges a little spring without scaling content.
+                "elastic_edge" -> Triple(baseWidth * 0.82f, baseHeight * 0.90f, 0.66f)
+                else -> Triple(baseWidth, baseHeight, baseDamping)
+            }
             return if (expanding) CapsuleMotionProfile(width, height, damping)
             else CapsuleMotionProfile(height, width, damping)
         }

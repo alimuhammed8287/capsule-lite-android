@@ -20,6 +20,7 @@ service = (ROOT / "app/src/main/java/com/example/capsule/CapsuleService.kt").rea
 policy_path = ROOT / "app/src/main/java/com/example/capsule/LiveActivityPolicy.kt"
 policy = policy_path.read_text(encoding="utf-8") if policy_path.exists() else ""
 main = (ROOT / "app/src/main/java/com/example/capsule/MainActivity.kt").read_text(encoding="utf-8")
+ring = (ROOT / "app/src/main/java/com/example/capsule/CircularWaveChargePreview.kt").read_text(encoding="utf-8")
 history = (ROOT / "app/src/main/java/com/example/capsule/ChargingSessionHistory.kt").read_text(encoding="utf-8")
 manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
 workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
@@ -51,7 +52,39 @@ art_end = service.find("title = TextView(uiCtx)", art_start) if art_start >= 0 e
 media_art_view = service[art_start:art_end] if art_start >= 0 and art_end > art_start else ""
 checks = {
     "versionCode is positive": bool(re.search(r"versionCode\s*=\s*[1-9]\d*\b", build)),
-    "v1.4.21 upgrade metadata": 'versionCode = 69' in build and 'versionName = "1.4.21"' in build,
+    "v1.4.26 upgrade metadata": 'versionCode = 74' in build and 'versionName = "1.4.26"' in build,
+    "three new pill transitions are selectable and wired to independent motion profiles": all(token in main for token in (
+        '"camera_unfold"', '"soft_glide"', '"elastic_edge"',
+    )) and all(token in service for token in (
+        '"camera_unfold"', '"soft_glide"', '"elastic_edge"',
+        'private fun staggerIn()', 'private fun snapshotOld(collapse: Boolean = false)',
+    )) and all(token in (ROOT / "app/src/main/java/com/example/capsule/CapsuleMotion.kt").read_text(encoding="utf-8") for token in (
+        '"camera_unfold"', '"soft_glide"', '"elastic_edge"',
+    )),
+    "notification action and quick-reply controls have independent appearance settings": all(token in main for token in (
+        '"notifActionStyle"', '"notifActionSize"', '"notifActionMinWidth"', '"notifActionPosition"',
+        '"quickReplyStyle"', '"quickReplySize"', '"quickReplyMinWidth"', '"quickReplyPosition"',
+    )) and all(token in service for token in (
+        'private fun applyNotificationControlAppearance()', 'styleButtons(actionBtns, actionStyle',
+        'styleButtons(chips, replyStyle', 'notificationActionsRow.gravity =', 'quickReplyButtonsRow.gravity =',
+    )),
+    "notification actions and replies are visible on auto-expand when supplied": all(token in service for token in (
+        'val actionsAvailable = p.actions.isNotEmpty()', 'presentNotif(p, if (actionsAvailable) 2 else 1)',
+        'val hasActionRow = notifLevel >= 2 && notifActions.isNotEmpty()',
+        'val hasReplyRow = notifLevel >= 2 && replyAction != null',
+    )),
+    "pinned app picker keeps drags and grid sizing supports rows and columns": all(token in main for token in (
+        'override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean',
+        'parent?.requestDisallowInterceptTouchEvent(true)', 'parent?.requestDisallowInterceptTouchEvent(false)',
+        '"Target grid rows"', '"Maximum grid columns"',
+    )) and all(token in service for token in ('private fun panelCols(): Int', 'private fun panelRows(): Int', 'pTiles.columnCount = panelCols()')),
+    "pinned panel and main pill expose independent background effects": all(token in main for token in (
+        '"pinnedBackdropBlur"', '"pinnedBlurRadius"', '"pinnedDimEnabled"', '"pinnedDimAmount"',
+        '"pinnedPanelSurface"', '"pillBackdropBlur"', '"pillBlurRadius"',
+    )) and all(token in service for token in (
+        'private fun applyPinnedPanelWindowEffects(', 'private fun panelBackground()',
+        'val requested = prefs.getBoolean("pillBackdropBlur", false)',
+    )),
     "notification count badge has adjustable size and independent colors": all(token in main for token in (
         '"Count badge size (dp)"', '"notificationBadgeSize"', 'notificationBadgeColorButton(queueLook',
     )) and all(token in service for token in (
@@ -85,7 +118,7 @@ checks = {
         "private fun mainPillNotificationSwipeTarget(): Boolean",
         "shouldShowCollapsedNotificationPreview()",
         "dismissMediaNotification(notificationQueue.values.lastOrNull()?.key ?: notifKey)",
-        "dismissMediaNotification(notificationBubbleKey)",
+        "dismissMediaNotification(notificationBubbleGestureKey ?: notificationBubbleKey)",
         "private fun dismissExpandedNotification()",
     )) and "swipe right to browse older notifications" not in service,
     "notification body uses a fixed non-scrolling container and horizontal dismiss gestures": all(token in service for token in (
@@ -132,8 +165,9 @@ checks = {
     )) and 'customSizePx(activePillSizingSection(), "ExpandedHeight", desired, floor, available)' in service,
     "Circular Wave controls update preview and save on release": all(token in main for token in (
         '"chargeRingThickness", 2, 10, 3, onValueChanged = { value ->',
-        '"chargeRemainderThickness", 1, 6, 2, onValueChanged = { value ->',
+        '"chargeRemainderThickness", 1, 10, 2, onValueChanged = { value ->',
         '"chargeRemainderColor"', '"Dark gray"',
+        '"chargeRemainderMatchRing"', '"chargeWaveRemainderGapDp", 0, 12, 2',
         '"chargeWaveSpacingDp", 3, 24, legacyWaveSpacingDp, onValueChanged = { value ->',
         '"chargeWaveSpeed", 1, 40, previewSpeed',
         'cycleDurationMs = previewCycleDuration()',
@@ -141,28 +175,39 @@ checks = {
         '"chargeWaveHeight", 2, 22, 9, onValueChanged = { value ->',
         '"chargeWaveInnerSpacingPercent", 0, 70, 28, onValueChanged = { value ->',
         '"chargeWaveSoftness", 0, 100, 55, onValueChanged = { value ->',
+        'waveRemainderGapDp = previewWaveRemainderGap',
+        'remainderThicknessDp = if (previewRemainderMatchRing) previewThickness else previewRemainderThickness',
     )) and "onStopTrackingTouch(sb: SeekBar)" in main and 'else prefs.edit().putInt(key, value).apply()' in main and
         "innerWaveSpacingPercent = previewInnerSpacing" in main and 'getInt("chargeWaveInnerSpacingPercent", 28)' in service and
         'chargeWaveCycleDurationMs()' in service and "referenceRingSizeDp = referenceRingSizeDp()" in service and
         "innerWaveSpacingPercent = innerWaveSpacing()" in service and "innerWaveSpacingPercent: Int" in (ROOT / "app/src/main/java/com/example/capsule/CircularWaveChargePreview.kt").read_text(encoding="utf-8"),
-    "Circular Wave animates over a separately colored and sized fixed remainder": all(token in (ROOT / "app/src/main/java/com/example/capsule/CircularWaveChargePreview.kt").read_text(encoding="utf-8") for token in (
-        "canvas.drawArc(remainingBounds, -90f + chargedSweep, 360f - chargedSweep, false, remaining)",
+    "Circular Wave animates a scalloped charge arc over an adjustable fixed circular remainder": all(token in ring for token in (
+        "canvas.drawCircle(centerX, centerY, radius, remaining)",
+        "canvas.drawArc(oval, remainderStart, remainderArcSweep, false, remaining)",
+        "appendScallopedSegment(\n                charged",
         "remaining.alpha = 255",
         "remaining.color = remainderColor",
         "remaining.strokeWidth = remainderThickness",
         "remainderThicknessDp: Int",
         "remainderColor: Int",
         "val phaseOffset = if (motionEnabled)",
-        "val movingWave = shapedWave(angleFromTop + phaseOffset",
-        "val envelope = if (full) 1f else smoothJoin",
+        "val wave = shapedWave(angleFromTop + phaseOffset",
         "val shouldAnimate = motionEnabled && isAttachedToWindow && isShown &&",
         "canvas.drawPath(charged, active)",
         "No traveling white highlight",
-    )) and "canvas.drawPath(contour, remaining)" not in (ROOT / "app/src/main/java/com/example/capsule/CircularWaveChargePreview.kt").read_text(encoding="utf-8") and all(token in service for token in (
-        'getInt("chargeRemainderThickness", 2).coerceIn(1, 6)',
+    )) and all(token in service for token in (
+        'getInt("chargeRemainderThickness", 2).coerceIn(1, 10)',
         'getInt("chargeRemainderColor", 0)',
         "remainderThicknessDp = remainderThickness()",
         "remainderColor = remainderTint()",
+        "waveRemainderGapDp = waveRemainderGap()",
+    )),
+    "Circular Wave keeps a cap-aware seam at partial charge and closes fully at 100 percent": all(token in ring for token in (
+        "val endpointGap = if (progress > 0f && !full)",
+        "val targetClearance = waveRemainderGapDp.coerceIn(0, 12) * density * displayScale",
+        "val roundCapClearance = (thickness + remainderThickness) / 2f",
+        "if (full) 0.0 else endpointGap",
+        "phaseOffset, close = full",
     )),
     "Circular Wave stroke weight scales with each live ring size": all(token in (ROOT / "app/src/main/java/com/example/capsule/CircularWaveChargePreview.kt").read_text(encoding="utf-8") for token in (
         "val displayScale = unitPx / referenceUnitPx",
@@ -172,7 +217,28 @@ checks = {
     )),
     "expanded, collapsed, and companion Circular Wave rings share one phase": service.count("{ chargeWavePhase() }") >= 3 and
         "private fun chargeWavePhase(): Float" in service and "sharedWavePhase?.invoke()?.coerceIn(0f, 1f) ?: phase" in service,
-    "notification companion dismisses its displayed queue item": "dismissMediaNotification(notificationBubbleKey)" in service and "private fun dismissMediaNotification(key: String? = null)" in service and "notificationQueue[key]" in service,
+    "notification companion dismisses its displayed queue item": "dismissMediaNotification(notificationBubbleGestureKey ?: notificationBubbleKey)" in service and "private fun dismissMediaNotification(key: String? = null)" in service and "notificationQueue[key]" in service,
+    "notification companion swipe-down opens its displayed item in the main pill": all(token in service for token in (
+        "notificationBubbleGestureKey = notificationBubbleKey",
+        "dy >= dp(18) && abs(dy) > abs(dx) * 1.1f",
+        "openNotificationBubble(key)",
+        "private fun openNotificationBubble(key: String?)",
+    )),
+    "Maps state is reconciled on reconnect, re-enable, and while navigation is active": all(token in service for token in (
+        'reconcileMapsNavigationFromActiveNotifications("listener reconnect")',
+        'reconcileMapsNavigationFromActiveNotifications("Maps setting enabled")',
+        'reconcileMapsNavigationFromActiveNotifications("periodic recovery")',
+        "private fun reconcileMapsNavigationFromActiveNotifications(reason: String)",
+    )),
+    "pill-only blur is independent of preserved screen-backdrop blur": all(token in main for token in (
+        '"pillLocalBlur"', '"pillLocalBlurRadius"', '"pillBackdropBlur"',
+    )) and all(token in service for token in (
+        'prefs.getBoolean("pillLocalBlur", false)',
+        "setBackgroundBlurRadius",
+        "attachPillLocalBlurSync(wrap)",
+        "destroyPillLocalBlur()",
+        'prefs.getBoolean("pillBackdropBlur", false)',
+    )),
     "Maps, charging, and notifications can occupy three separate pills": all(token in activity_model for token in (
         "private val notificationHosts = setOf(",
         "CapsuleActivityKind.MEDIA, CapsuleActivityKind.NAVIGATION, CapsuleActivityKind.CHARGING",
@@ -195,7 +261,6 @@ checks = {
     "main-pill swipe down intercepts child gestures only for configured vertical expansion": all(token in service for token in ("override fun onInterceptTouchEvent(event: MotionEvent)", "shouldCapturePillDownSwipe(dx, dy)", "interceptingPillDownSwipe = true", "dy >= dp(10)", "abs(dy) > abs(dx) * 1.15f")),
     "companion and notification swipes retain their own activity owner": all(token in service for token in ("expandSwipeDelegatedToChild = dedicatedGestureSurfaceAt(event.rawX, event.rawY)", "if (!expandSwipeDelegatedToChild && shouldCapturePillDownSwipe(dx, dy))", "private fun dedicatedGestureSurfaceAt(rawX: Float, rawY: Float)", "touchInsideVisibleView(activityBubble", "touchInsideVisibleView(notificationBubble", "focusActivity(it, expand = true)", "private fun onNotificationBubbleTouch(event: MotionEvent)")),
     "manual notification focus clears a previously selected activity": "private fun focusNotifications()" in service and "focusedActivityId = null\n        userFocusedNotification = true" in service and service.count("focusNotifications()") >= 5,
-    "Circular Wave joins its stationary remainder with a short smooth endpoint blend": all(token in (ROOT / "app/src/main/java/com/example/capsule/CircularWaveChargePreview.kt").read_text(encoding="utf-8") for token in ("canvas.drawArc(remainingBounds", "val fadeSpan = (Math.PI * 2.0 / lobes) * 0.04", "val smoothJoin = joinProgress * joinProgress * (3f - 2f * joinProgress)", "val sampleCount = max(32, (640f * progress).toInt())")),
     "media cover art is clipped to a perfect circle": "clipToOutline = true" in media_art_view and "shape = GradientDrawable.OVAL" in media_art_view,
     "reference charge ring maps gap to battery percentage": all(token in service for token in ("drawIrregularRing", "val progress = percent().coerceIn(0, 100) / 100f", "val gapSweep = 360f * (1f - progress)", "movingPhase")),
     "charging icon uses a shared interruptible continuity transition": all(token in service for token in ("private fun prepareChargeIconFlight", "private fun startChargeIconFlight", "chargeFlightRect", "ValueAnimator.ofFloat(0f, 1f)", "destination.getLocationOnScreen(targetLoc)", "cancelChargeIconFlight(keepImage = true)")) and "chargeFlightRect.set(rect)" in service,
