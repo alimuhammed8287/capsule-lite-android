@@ -48,6 +48,11 @@ body.clear .glass,body.clear .panel{backdrop-filter:none;background:#f2f4fc;bord
 @keyframes enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
 @media(max-width:720px){.shell{padding:16px 16px 30px}.mast{margin-bottom:15px}.layout{grid-template-columns:1fr;gap:15px}.intro{padding:0}.intro h1{font-size:36px}.phone{margin:auto}.screen{max-height:none;height:690px;min-height:0}.panel{margin:9px 0;padding:15px}.intro p{margin-bottom:10px}}
+.editor{margin-top:14px}.editor summary{cursor:pointer;font-size:17px;font-weight:700;letter-spacing:-.02em}.edit-field{display:grid;grid-template-columns:1fr auto;gap:6px;margin:16px 0}.edit-field label{font-size:13px;font-weight:650}.edit-field output{font-size:12px;font-variant-numeric:tabular-nums;color:inherit}.edit-field input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--accent,#565bd3)}.edit-field input[type=color]{width:40px;height:29px;border:1px solid #aeb8ce;border-radius:8px;background:transparent;cursor:pointer}.editor-actions{display:flex;gap:8px;flex-wrap:wrap}.editor-actions button{background:var(--accent,#565bd3);color:white;border:0;border-radius:12px;padding:11px 14px;font-weight:650}.editor-actions button.secondary{background:transparent;color:inherit;border:1px solid #aeb8ce}
+.screen{--radius:19px;--spacing:12px;--type:15px;--navwidth:290px;--buttonheight:49px;--accent:#5559ce;--glass-alpha:.5}
+.screen .glass{border-radius:var(--radius);background:rgba(255,255,255,var(--glass-alpha))}
+body.dark .screen .glass{background:rgba(38,52,77,var(--glass-alpha))}
+.screen .notice{padding:var(--spacing);margin-bottom:calc(var(--spacing)*.65)}.screen .notice h3{font-size:var(--type)}.screen .nav{width:min(var(--navwidth),calc(100% - 32px));border-radius:var(--radius)}.screen .nav button{height:var(--buttonheight);border-radius:calc(var(--radius)*.8)}.screen .nav button.active{background:var(--accent);color:white}.screen .view h2{color:var(--title-color,inherit)}body.clear .screen .glass{background:#f2f4fc}body.dark.clear .screen .glass{background:#29354f}
 </style>
 </head>
 <body>
@@ -78,6 +83,12 @@ body.clear .glass,body.clear .panel{backdrop-filter:none;background:#f2f4fc;bord
 <button class="reset" id="reset">Reset preview</button>
 <p class="hint">Changes appear immediately in the preview and are saved in this browser.</p>
 </div>
+<details class="panel editor" open>
+<summary>Visual editor</summary>
+<div id="editor-fields"></div>
+<div class="editor-actions"><button id="export">Export design JSON</button><button class="secondary" id="reset-style">Reset styling</button></div>
+<p class="hint" id="editor-status" role="status">Export your values to share the design with Nova.</p>
+</details>
 </section>
 <section class="phone" aria-label="Interactive phone preview">
 <div class="screen">
@@ -101,17 +112,40 @@ const samples=[
 {app:'Maps',initial:'M',color:'#356fc2',title:'Route updated',text:'Turn right in 250 m · Oak Street',minutes:75},
 {app:'Gmail',initial:'M',color:'#bd4944',title:'Weekly summary',text:'Your weekly activity report is ready.',minutes:1500}
 ];
-const defaults={theme:'light',blur:24,solid:false,group:true,sort:'time',direction:'desc'};
+const styleDefaults={radius:19,spacing:12,type:15,navwidth:290,buttonheight:49,opacity:50,accent:'#5559ce',titleColor:'#202942'};
+const defaults={theme:'light',blur:24,solid:false,group:true,sort:'time',direction:'desc',...styleDefaults};
 let prefs={...defaults};try{Object.assign(prefs,JSON.parse(localStorage.getItem('capsule-preview')||'{}'))}catch{}
 let page='all',expanded=new Set();
 const $=id=>document.getElementById(id);
 function save(){try{localStorage.setItem('capsule-preview',JSON.stringify(prefs))}catch{}}
+const fields=[
+['radius','Corner radius',0,36,'px'],['spacing','Card padding',4,24,'px'],
+['type','Notification title size',12,24,'px'],['navwidth','Navigation width',160,400,'px'],
+['buttonheight','Navigation button height',40,64,'px'],['opacity','Glass opacity',10,100,'%'],
+['accent','Accent color'],['titleColor','Heading color']
+];
+function applyStyle(){
+const s=document.querySelector('.screen');
+['radius','spacing','type','navwidth','buttonheight'].forEach(k=>s.style.setProperty('--'+k,prefs[k]+'px'));
+s.style.setProperty('--glass-alpha',prefs.opacity/100);s.style.setProperty('--accent',prefs.accent);s.style.setProperty('--title-color',prefs.titleColor);
+}
+function editor(){
+const host=$('editor-fields');host.replaceChildren();
+fields.forEach(([key,label,min,max,unit])=>{
+const row=node('div','edit-field'),lab=node('label','',label),out=node('output','',min===undefined?prefs[key]:prefs[key]+unit),input=node('input');
+lab.htmlFor='edit-'+key;input.id='edit-'+key;input.type=min===undefined?'color':'range';input.value=prefs[key];
+if(min!==undefined){input.min=min;input.max=max;input.step=1;out.htmlFor=input.id}
+input.oninput=()=>{prefs[key]=min===undefined?input.value:Number(input.value);out.textContent=prefs[key]+(unit||'');applyStyle();save()};
+row.append(lab,out,input);host.append(row);
+});
+}
 function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function icon(item){const e=node('span','appicon',item.initial);e.style.background=item.color;return e}
 function when(m){return m<60?m+' min ago':m<1440?Math.floor(m/60)+' hr ago':'Yesterday'}
 function notice(item){const e=node('article','notice glass');e.append(icon(item));const t=node('div','notice-text'),meta=node('div','meta');meta.append(node('span','',item.app),node('span','time',when(item.minutes)));t.append(meta,node('h3','',item.title),node('p','',item.text));e.append(t);return e}
 function section(name,count){const e=node('div','section',name);e.append(node('small','',count+' alerts'));return e}
 function render(){
+applyStyle();editor();
 document.body.classList.toggle('dark',prefs.theme==='dark');document.body.classList.toggle('clear',prefs.solid);document.documentElement.style.setProperty('--blur',prefs.blur+'px');
 document.querySelectorAll('[data-theme]').forEach(b=>b.classList.toggle('active',b.dataset.theme===prefs.theme));
 $('blur').value=prefs.blur;$('solid').checked=prefs.solid;$('group').checked=prefs.group;$('sort').value=prefs.sort;$('direction').value=prefs.direction;
@@ -144,6 +178,13 @@ document.querySelectorAll('[data-theme]').forEach(b=>b.onclick=()=>{prefs.theme=
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});
 ['blur','solid','group','sort','direction'].forEach(id=>$(id).addEventListener(id==='blur'?'input':'change',e=>{prefs[id]=e.target.type==='checkbox'?e.target.checked:id==='blur'?Number(e.target.value):e.target.value;save();if(id==='blur')document.documentElement.style.setProperty('--blur',prefs.blur+'px');else render()}));
 $('reset').onclick=()=>{prefs={...defaults};page='all';expanded.clear();save();render()};render();
+$('reset-style').onclick=()=>{Object.assign(prefs,styleDefaults);save();applyStyle();editor();$('editor-status').textContent='Styling reset.'};
+$('export').onclick=()=>{
+const data={format:'capsule-design-v1',settings:{...prefs}};
+const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+const link=document.createElement('a');link.href=url;link.download='capsule-design.json';link.click();URL.revokeObjectURL(url);
+$('editor-status').textContent='Design JSON exported.';
+};
 </script>
 </body>
 </html>
