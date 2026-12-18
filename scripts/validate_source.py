@@ -52,7 +52,7 @@ art_end = service.find("title = TextView(uiCtx)", art_start) if art_start >= 0 e
 media_art_view = service[art_start:art_end] if art_start >= 0 and art_end > art_start else ""
 checks = {
     "versionCode is positive": bool(re.search(r"versionCode\s*=\s*[1-9]\d*\b", build)),
-    "v1.4.26 upgrade metadata": 'versionCode = 74' in build and 'versionName = "1.4.26"' in build,
+    "app version metadata is declared and parseable": bool(re.search(r'versionCode\s*=\s*[1-9]\d*', build)) and bool(re.search(r'versionName\s*=\s*"1\.\d+\.\d+"', build)),
     "three new pill transitions are selectable and wired to independent motion profiles": all(token in main for token in (
         '"camera_unfold"', '"soft_glide"', '"elastic_edge"',
     )) and all(token in service for token in (
@@ -70,8 +70,8 @@ checks = {
     )),
     "notification actions and replies are visible on auto-expand when supplied": all(token in service for token in (
         'val actionsAvailable = p.actions.isNotEmpty()', 'presentNotif(p, if (actionsAvailable) 2 else 1)',
-        'val hasActionRow = notifLevel >= 2 && notifActions.isNotEmpty()',
-        'val hasReplyRow = notifLevel >= 2 && replyAction != null',
+        'val actionOn = !hideAll && expanded && !callActive && notifOn && notifLevel >= 2',
+        'val replyOn = !hideAll && expanded && !callActive && notifOn && notifLevel >= 2',
     )),
     "pinned app picker keeps drags and grid sizing supports rows and columns": all(token in main for token in (
         'override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean',
@@ -121,7 +121,7 @@ checks = {
         "dismissMediaNotification(notificationBubbleGestureKey ?: notificationBubbleKey)",
         "private fun dismissExpandedNotification()",
     )) and "swipe right to browse older notifications" not in service,
-    "notification body uses a fixed non-scrolling container and horizontal dismiss gestures": all(token in service for token in (
+    "notification body uses a clipped non-scrolling container and horizontal dismiss gestures": all(token in service for token in (
         "private class NotificationBodyPanel(ctx: Context) : FrameLayout(ctx)",
         "horizontalGestureHandler = { event -> onNotificationBodyTouch(event) }",
         "var horizontalGestureHandler: ((MotionEvent) -> Boolean)? = null",
@@ -129,7 +129,7 @@ checks = {
         "override fun onTouchEvent(event: MotionEvent): Boolean",
         "private fun onNotificationBodyTouch(event: MotionEvent): Boolean",
         "abs(dx) > abs(dy) * 1.25f", "notificationBodyHorizontalSwipe",
-        "subtitle.maxLines = bodyLines", ".setMaxLines(maxLines.coerceAtLeast(1))",
+        "notificationBodyPanel = NotificationBodyPanel(uiCtx).apply {", "clipChildren = true", "clipToPadding = true",
     )) and "private class NotificationBodyPanel(ctx: Context) : android.widget.ScrollView(ctx)" not in service,
     "expanded notification auto-fits content to adjustable height without vertical scrolling": all(token in service for token in (
         "notificationPanelContentHeight(configuredMaximum)",
@@ -152,7 +152,7 @@ checks = {
     "secondary charging overlay removed": all(token not in service for token in ("chargeRoot", "chargeWindow", "updateSeparateChargingPill", "separateChargePill")) and "Separate pill gestures" not in main,
     "compact and expanded charging use the same selected icon": service.count('getInt("chargeIconShape", 9)') >= 3 and service.count("ChargeRingView(uiCtx") >= 2,
     "expanded media shows one swipe-browsable notification with dismiss": all(token in service for token in ("shouldShowMediaWithNotification", "mediaNotificationCard", "browseMediaNotification", "dismissMediaNotification", "notificationQueue.isNotEmpty()")),
-    "collapsed queue keeps details out of the compact pill": "if (!expanded) return collapsedTargetHeight()" in service and "notificationBadge.visibility = vis(total > 0)" in service,
+    "collapsed queue keeps details out of the compact pill": "if (!expanded) return collapsedTargetHeight()" in service and "notificationBadge.visibility = vis(total > 0 && !iconStackMode)" in service,
     "notification card supports independent and blended themes": "mediaNotificationCard.background = notificationQueueSurface()" in service and "notificationQueueThemeId() == \"blend\"" in service and "private fun notificationQueueStyle()" in service,
     "10-second seek controls have visible vector glyphs and seek actions": all(token in service for token in ("R.drawable.ic_rewind_10", "R.drawable.ic_forward_10", "seekBy(-10_000L)", "seekBy(10_000L)")) and all((ROOT / f"app/src/main/res/drawable/{name}.xml").exists() for name in ("ic_rewind_10", "ic_forward_10")),
     "charging ring size is adjustable and compact bolt is removed": 'slider(tuning, "Charging ring size (dp)", "chargeRingSize", 36, 80, 48, onValueChanged = { value ->' in main and 'getInt("chargeRingSize", 48)' in service and 'val percentText = "$chargePct%"' in service and 'miniRight.text = "⚡ $chargePct%"' not in service,
@@ -266,7 +266,36 @@ checks = {
     "charging icon uses a shared interruptible continuity transition": all(token in service for token in ("private fun prepareChargeIconFlight", "private fun startChargeIconFlight", "chargeFlightRect", "ValueAnimator.ofFloat(0f, 1f)", "destination.getLocationOnScreen(targetLoc)", "cancelChargeIconFlight(keepImage = true)")) and "chargeFlightRect.set(rect)" in service,
     "pill animation selector is visible with appearance choices": all(token in main for token in ("pillAnimationStyleButton(look)", "Liquid morph", "Icon continuity", "Settling dock", "pillAnimationStyle", "Expansion animation:")) and "pillAnimationStyleButton(motion)" not in main and all(token in service for token in ('"liquid_morph"', '"continuity"', '"settling_dock"')),
     "charging animation cleanup is safe before overlay initialization": all(token in service for token in ("if (::chargeRing.isInitialized)", "if (::miniChargeRing.isInitialized)", "if (::chargeBox.isInitialized)", "if (::miniRight.isInitialized)")) and "if (::chargeTop.isInitialized && ::chargeBottom.isInitialized)" in service,
-    "settling dock unfolds content without the shared icon flight": all(token in service for token in ("settlingDockEntrance", "animateSettlingChargeIcon", ".translationY(0f)", "DecelerateInterpolator(1.3f)")) and 'style == "continuity" && motionEnabled() && prepareChargeIconFlight(e)' in service and 'pillAnimationStyle() == "settling_dock"' in service,
+    "settling dock unfolds content without an unrelated charging icon flight": all(token in service for token in ("settlingDockEntrance", "animateSettlingChargeIcon", ".translationY(0f)", "DecelerateInterpolator(1.3f)")) and 'chargingOwnsTransition && style == "settling_dock"' in service and 'chargingOwnsTransition && style == "continuity"' in service,
+    "charging ring motion stays with the rendered activity transition": all(token in service for token in (
+        'val transitionOwner = if (e) activityWinner() else renderedActivityOwnerId ?: activityWinner()',
+        'val chargingOwnsTransition = transitionOwner == "charging"',
+        'val flight = chargingOwnsTransition && style == "continuity"',
+        'renderedActivityOwnerId = when {',
+    )),
+    "directional collapse snapshot is not replaced during its size update": all(token in service for token in (
+        'applyVisibility(captureContentChanges = false)',
+        'private fun applyVisibility(captureContentChanges: Boolean = true)',
+        'if (captureContentChanges) snapshotOld()',
+    )),
+    "non-expanding notification arrival refreshes the compact pill": 'if (!prefs.getBoolean("notifAutoExpand", true)) {\n                // The notification is queued but intentionally not opened.' in service and 'applyVisibility()\n                return@uiPost' in service,
+    "expanded notification tap preserves failed entries and falls back to its app": all(token in service for token in (
+        'private fun openDisplayedNotificationSource(): Boolean',
+        'contentIntent.send()', 'packageManager.getLaunchIntentForPackage',
+        'if (openDisplayedNotificationSource()) {', 'Could not open this notification\'s app',
+    )),
+    "notification history is bounded, dated, groupable and app-launchable": all(token in service for token in (
+        'NotificationHistoryStore.record(', 'NotificationHistoryStore.markRemoved(',
+    )) and all(token in (ROOT / 'app/src/main/java/com/example/capsule/NotificationHistoryStore.kt').read_text(encoding='utf-8') for token in (
+        'MAX_ENTRIES = 500', 'postedAtMillis', 'removedAtMillis', 'fun markRemoved', 'fun remove',
+    )) and all(token in (ROOT / 'app/src/main/java/com/example/capsule/HistoryActivity.kt').read_text(encoding='utf-8') for token in (
+        'historyGroupByApp', 'DateFormat.getDateTimeInstance', 'openApp(entry.packageName)',
+    )),
+    "task preview auto-sizes both expanded dimensions and manual order can rearrange": all(token in main for token in (
+        '"taskPreviewAutoSize"', '"taskOrderMode"', 'CapsuleTaskStore.moveVisibleTask',
+    )) and all(token in service for token in (
+        'taskPreviewAutoSize', 'val widestTask = visible.maxOfOrNull',
+    )) and 'sortOrder' in (ROOT / 'app/src/main/java/com/example/capsule/CapsuleTaskStore.kt').read_text(encoding='utf-8'),
     "charging settings expose main pill and icon selectors": 'Show charging status in the main pill' in main and 'Charging style:' in main and 'Charging icon:' in main and all(token not in main for token in ("chargePillTap", "chargeMiniH", "chargeMiniYOffset")),
     "charging selection follows the user activity priority": 'winner == "charging" && charging && showCharging()' in service and 'activityWinner() == "charging"' in service,
     "collapsed Maps pill prioritises next-turn distance": bool(re.search(r"private fun mapsMiniText\(\): String = MapsNav\.turnDistance\.ifEmpty\s*\{\s*MapsNav\.distanceLeft", service)),
@@ -283,6 +312,8 @@ checks = {
     "theme modes are available from the home header": all(token in main for token in ('"system", "light", "dark", "amoled"', '"App theme"', '"AMOLED black"', "private fun homeThemeLabel()")),
     "home tiles have accessible spoken descriptions": 'contentDescription = if (destination == "more")' in main and 'else "$title. $subtitle${if (homeCustomizationSection(destination)?.let(::isSectionCustomized) == true) ". Customized" else ""}"' in main and "isFocusable = true" in main,
     "home category icons exist and section previews remain scoped": all((ROOT / f"app/src/main/res/drawable/{name}.xml").exists() for name in ("ic_cat_setup", "ic_cat_pill", "ic_cat_music", "ic_cat_tasks", "ic_cat_notifications", "ic_cat_maps", "ic_cat_apps", "ic_cat_charging", "ic_cat_appearance", "ic_cat_privacy", "ic_cat_tools")) and "sectionPreview(cat!!)?.let" in main,
+    "task manager and notification manager stay directly on the home list": all(token in main for token in ('"Task Manager", "Your task lists, planning and focus", "tasks"', 'openSettingsPage("tasks", "Tasks")', '"Notification Manager", "Inbox, saved history and app filters", "notification_manager"', 'Intent(this, HistoryActivity::class.java)')),
+    "launcher toggles address activity-alias classes in the manifest namespace": all(token in main for token in ("val aliasPackage = MainActivity::class.java.name.substringBeforeLast('.')", 'ComponentName(packageName, "$aliasPackage.$className")', 'setEnabled("TaskManagerShortcut"', 'setEnabled("NotificationManagerShortcut"')) and all(token in manifest for token in ('android:name=".TaskManagerShortcut"', 'android:name=".NotificationManagerShortcut"')),
     "home tile navigation arrows keep light-theme contrast": 'setTextColor(if (isLightAppTheme()) 0xFF64748B.toInt() else 0xFF8CA2B8.toInt())' in main,
     "slider accessibility announces its current value": 'contentDescription = "$label: $start"' in main and 'sb.contentDescription = "$label: $value"' in main,
     "editable fields follow selected app theme": main.count("setHintTextColor(secondaryTextColor())") >= 4 and main.count("setTextColor(primaryTextColor())") >= 4,
@@ -306,7 +337,7 @@ checks = {
     "diagnostic sharing uses scoped file access": "shareDiagnosticsFile()" in main and "FileProvider.getUriForFile" in main and 'android:exported="false"' in manifest and "shared_file_paths" in manifest and "Share diagnostics as .txt" in main,
     "diagnostic recovery reports connection state and offers reconnect": all(token in main for token in ("Enabled, not connected", "Next step:", "reconnectServices()", "Open diagnostic details")),
     "activity priorities can be reordered with calls fixed at the top": all(token in main for token in ("activityPriorityButton(shown)", "Move ", "Calls (fixed)")) and "activityPriorityOrder" in service and "fixedPrecedence = listOf(CapsuleActivityKind.CALL, CapsuleActivityKind.STOPWATCH)" in activity_model,
-    "collapsed and expanded widths are screen-aware and ordered": all(token in main for token in ("availableWidthDp", "collapsedWidthMax", "expandedWidthMinimum", "expandedWidthControl?.setMinimum")) and all(token in service for token in ("collapsedReferenceWidth(section, screenMax)", "collapsedWidth + dp(16)", "return customSizePx(section, \"ExpandedWidth\", fallback, minUseful, screenMax)")),
+    "collapsed and expanded widths are screen-aware and ordered": all(token in main for token in ("availableWidthDp", "collapsedWidthMax", "expandedWidthMinimum", "expandedWidthControl?.setMinimum")) and all(token in service for token in ("collapsedReferenceWidth(section, screenMax)", "collapsedWidth + dp(16)", 'customSizePx(section, "ExpandedWidth", fallback, minUseful, screenMax)')),
     "compact charging ring height comparison uses dp consistently": "collapsedHeightDp = (collapsedTargetHeight() / resources.displayMetrics.density).toInt()" in service and "coerceAtMost(miniRingMaxDp)" in service,
     "charging session summaries are local and bounded": "ChargingSessionHistory.record(" in service and all(token in history for token in ("private const val PREFS", "MAX_SESSIONS = 20", "fun summary(context: Context)", "clear(context: Context)")),
     "stable debug signing is configurable and artifacts identify ephemeral builds": all(token in workflow for token in ("CAPSULE_DEBUG_KEYSTORE_BASE64", "mode=ephemeral", "mode=stable")) and "hasStableDebugSigning" in build,

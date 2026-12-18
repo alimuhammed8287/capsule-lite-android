@@ -17,14 +17,20 @@ class CapsuleWatchdog : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.ACCESSIBILITY_ACCEPTED)) return
         KeepAlive.markAccessibilityConnected(this)
         DiagLog.installCrashHandler(this)
         DiagLog.add(this, "accessibility keep-alive connected")
-        NotificationListenerService.requestRebind(ComponentName(this, CapsuleService::class.java))
+        // Accessibility can reconnect independently of the notification listener. Avoid
+        // asking Android to rebind a listener that is already connected.
+        if (KeepAlive.isListenerEnabled(this) && !KeepAlive.listenerConnected) {
+            NotificationListenerService.requestRebind(ComponentName(this, CapsuleService::class.java))
+        }
         KeepAlive.schedule(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.ACCESSIBILITY_ACCEPTED)) return
         try {
             handle(event)
         } catch (t: Throwable) {

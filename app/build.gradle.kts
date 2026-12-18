@@ -22,9 +22,9 @@ android {
     defaultConfig {
         applicationId = "com.example.capsulelite"
         minSdk = 24
-        targetSdk = 34
-        versionCode = 74
-        versionName = "1.4.26"
+        targetSdk = 36
+        versionCode = 83
+        versionName = "1.4.35"
         buildConfigField("String", "BUILD_ID", "\"${System.getenv("GITHUB_RUN_NUMBER") ?: "local"}\"")
     }
 

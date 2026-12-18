@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/archive_root"
+    android:layout_width="match_parent"
+    android:layout_height="48dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="8dp"
+    android:paddingEnd="8dp">
+
+    <ImageView android:id="@+id/archive_app_1" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="Archived notification app" />
+    <ImageView android:id="@+id/archive_app_2" android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="2dp" android:contentDescription="Archived notification app" />
+    <ImageView android:id="@+id/archive_app_3" android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="2dp" android:contentDescription="Archived notification app" />
+    <TextView
+        android:id="@+id/archive_overflow"
+        android:layout_width="40dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="4dp"
+        android:background="#333333"
+        android:gravity="center"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+    <TextView
+        android:id="@+id/archive_count"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="Panel Archive"
+        android:textColor="#FFFFFF"
+        android:textSize="14sp" />
+</LinearLayout>

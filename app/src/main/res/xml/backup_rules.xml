@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="history.xml" />
+    <exclude domain="sharedpref" path="panel_archive.xml" />
+    <exclude domain="sharedpref" path="panel_archive_consent.xml" />
+</full-backup-content>

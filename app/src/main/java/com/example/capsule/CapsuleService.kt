@@ -13,6 +13,7 @@ import android.graphics.Canvas
 import android.graphics.RectF
 import android.graphics.Rect
 import android.graphics.BitmapFactory
+import android.graphics.Paint
 import android.media.AudioDeviceInfo
 import android.content.pm.PackageManager
 import android.media.AudioFormat
@@ -83,6 +84,64 @@ import java.util.function.Consumer
 import kotlin.math.abs
 
 class CapsuleService : NotificationListenerService() {
+    companion object {
+        @Volatile private var managerListener: CapsuleService? = null
+
+        fun notificationAccessConnected(): Boolean = managerListener != null && KeepAlive.listenerConnected
+
+        internal fun activeNotificationsForManager(): List<NotificationHistoryEntry> = runCatching {
+            val service = managerListener ?: return emptyList()
+            if (!PrivacyDisclosures.accepted(service, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return emptyList()
+            service.activeNotifications.orEmpty().asSequence()
+                .filter { it.packageName != service.packageName && it.packageName !in service.blockedApps() }
+                .filter { (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
+                .mapNotNull { sbn ->
+                    val extras = sbn.notification.extras
+                    val title = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                            ?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val body = listOf(
+                        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+                        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                        extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+                        extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
+                        extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()
+                    ).filterNotNull().map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString("\n")
+                    NotificationHistoryEntry(
+                        id = "live:${sbn.key}", key = sbn.key, packageName = sbn.packageName,
+                        title = title, body = body, postedAtMillis = sbn.postTime
+                    )
+                }.toList()
+        }.getOrDefault(emptyList())
+
+        fun openNotificationFromManager(key: String): Boolean = runCatching {
+            val service = managerListener ?: return false
+            if (!PrivacyDisclosures.accepted(service, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return false
+            val sbn = service.activeNotifications?.firstOrNull { it.key == key } ?: return false
+            sbn.notification.contentIntent?.send() ?: return false
+            if ((sbn.notification.flags and Notification.FLAG_AUTO_CANCEL) != 0) service.cancelNotification(key)
+            true
+        }.getOrDefault(false)
+
+        fun dismissNotificationFromManager(key: String): Boolean = runCatching {
+            val service = managerListener ?: return false
+            if (!PrivacyDisclosures.accepted(service, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return false
+            if (service.activeNotifications?.none { it.key == key } != false) return false
+            service.cancelNotification(key)
+            true
+        }.getOrDefault(false)
+
+        fun snoozeNotificationFromManager(key: String, durationMillis: Long): Boolean = runCatching {
+            if (Build.VERSION.SDK_INT < 26) return false
+            val service = managerListener ?: return false
+            if (!PrivacyDisclosures.accepted(service, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return false
+            if (service.activeNotifications?.none { it.key == key } != false) return false
+            service.snoozeNotification(key, durationMillis.coerceIn(60_000L, 2_592_000_000L))
+            true
+        }.getOrDefault(false)
+    }
 
     private lateinit var uiCtx: Context
     private lateinit var wm: WindowManager
@@ -108,6 +167,10 @@ class CapsuleService : NotificationListenerService() {
     private var mediaArtFlightRect = RectF()
     private var mediaArtFlightPending = false
     private var mediaArtFlightView: ImageView? = null
+    private var mapArrowFlightAnimator: ValueAnimator? = null
+    private var mapArrowFlightBitmap: Bitmap? = null
+    private var mapArrowFlightRect = RectF()
+    private var mapArrowFlightView: ImageView? = null
     private var pillEdgeAnimator: ValueAnimator? = null
     private var chargeEta = "ETA —"
     private lateinit var chargeTop: List<TextView>
@@ -174,12 +237,15 @@ class CapsuleService : NotificationListenerService() {
     private var lastMapsWide = false
     private var lastChargeMini = false
     private var lastNotificationMini = false
+    // The model can change before the old view tree is rendered away (for example, the
+    // notification timeout clears its flags before starting the collapse). Keep the owner
+    // of the currently rendered contents so exit animations use the outgoing activity.
+    private var renderedActivityOwnerId: String? = null
     private lateinit var artRow: LinearLayout
     private lateinit var miniMediaWaveform: MediaWaveformView
     private lateinit var miniVizSpacer: View
     private lateinit var replyRow: LinearLayout
     private lateinit var notificationActionsRow: LinearLayout
-    private lateinit var notificationActionsScroll: android.widget.HorizontalScrollView
     private lateinit var quickReplyButtonsRow: LinearLayout
     private lateinit var quickReplyButtonsScroll: android.widget.HorizontalScrollView
     private lateinit var notificationNavigationRow: LinearLayout
@@ -207,12 +273,15 @@ class CapsuleService : NotificationListenerService() {
     private lateinit var callControlsRow: LinearLayout
     private lateinit var notificationBadge: TextView
     private lateinit var notificationBadgeTarget: FrameLayout
+    private lateinit var notificationBadgeIconStack: FrameLayout
     private lateinit var activityBubble: LinearLayout
     private lateinit var activityBubbleIcon: ImageView
     private lateinit var activityBubbleChargeRing: ChargeRingView
     private lateinit var activityBubbleLabel: TextView
     private lateinit var notificationBubble: LinearLayout
     private lateinit var notificationBubbleIcon: ImageView
+    private lateinit var notificationBubbleText: LinearLayout
+    private lateinit var notificationBubbleIconStack: FrameLayout
     private lateinit var notificationBubbleTitle: TextView
     private lateinit var notificationBubbleBody: TextView
     private var activityBubbleTouchDownX = 0f
@@ -231,6 +300,7 @@ class CapsuleService : NotificationListenerService() {
     private var notificationBubbleHidePending = false
     private var notificationBubbleLastSlotWidth = 0
     private var notificationBubbleKey: String? = null
+    private var resolvedBadgeCorner = "top_end"
     private var notificationBubbleGestureKey: String? = null
     private var notificationBubbleDownX = 0f
     private var notificationBubbleDownY = 0f
@@ -399,6 +469,17 @@ class CapsuleService : NotificationListenerService() {
     private var msm: MediaSessionManager? = null
     private var controller: MediaController? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var listenerReconnectAttempts = 0
+    private val listenerReconnectRunnable = object : Runnable {
+        override fun run() {
+            if (KeepAlive.listenerConnected || !KeepAlive.isListenerEnabled(this@CapsuleService) || listenerReconnectAttempts >= 5) return
+            listenerReconnectAttempts++
+            runCatching { NotificationListenerService.requestRebind(ComponentName(this@CapsuleService, CapsuleService::class.java)) }
+                .onFailure { diag("notification listener rebind attempt failed: ${it.javaClass.simpleName}") }
+            KeepAlive.schedule(this@CapsuleService, 30_000L)
+            handler.postDelayed(this, (2_000L * listenerReconnectAttempts).coerceAtMost(10_000L))
+        }
+    }
     private val pausedMediaCompactGraceMs = 2 * 60 * 1000L
     private var lastMediaPlayingAtElapsed = 0L
     private var mediaWasPlaying = false
@@ -523,6 +604,15 @@ class CapsuleService : NotificationListenerService() {
     private var pillLocalBlurBounds = Rect()
     private var crossWindowBlurListener: Consumer<Boolean>? = null
     private var lastPillLocalBlurSyncAt = 0L
+    private var slowFrameStreak = 0
+    private var stableFrameStreak = 0
+    private var autoReducedMotion = false
+    private var slowFrameThresholdSeconds = 0.032f
+    private val restoreMotionAfterLag = Runnable {
+        autoReducedMotion = false
+        slowFrameStreak = 0
+        stableFrameStreak = 0
+    }
     private var pillLocalBlurObserver: android.view.ViewTreeObserver? = null
     private var pillLocalBlurPreDrawListener: android.view.ViewTreeObserver.OnPreDrawListener? = null
 
@@ -603,6 +693,9 @@ class CapsuleService : NotificationListenerService() {
             val tapOwner = if (tapGestureOwnerCaptured) tapGestureOwnerId else activityWinner()
             tapGestureOwnerCaptured = false
             tapGestureOwnerId = null
+            val notificationOwnsTap = showingNotif && !callActive &&
+                (tapOwner in setOf(null, "notifications", "live") ||
+                    renderedActivityOwnerId in setOf("notifications", "live"))
             // A call: a tap on the small call indicator opens the call pill
             if (callActive && !expanded) {
                 callDismissed = false
@@ -619,7 +712,7 @@ class CapsuleService : NotificationListenerService() {
                 return true
             }
             // First tap on a notification that has replies or buttons: show them
-            if (showingNotif && tapOwner in setOf(null, "notifications", "live") &&
+            if (notificationOwnsTap &&
                 notifLevel == 1 && notifKey != null && notifHasMore() && !callActive) {
                 notifLevel = 2
                 applyVisibility()
@@ -641,12 +734,15 @@ class CapsuleService : NotificationListenerService() {
                 return true
             }
             // A tap on a notification opens it, as before
-            if (showingNotif && tapOwner in setOf(null, "notifications", "live") &&
-                notifIntent != null && !callActive) {
-                runCatching { notifIntent?.send() }
-                removeQueuedNotification(notifKey)
-                handler.removeCallbacks(collapse)
-                collapse.run()
+            if (notificationOwnsTap) {
+                if (openDisplayedNotificationSource()) {
+                    removeQueuedNotification(notifKey)
+                    handler.removeCallbacks(collapse)
+                    collapse.run()
+                } else {
+                    android.widget.Toast.makeText(this@CapsuleService, "Could not open this notification's app", android.widget.Toast.LENGTH_SHORT).show()
+                    applyVisibility()
+                }
             } else if (tapOwner == null || tapOwner == activityWinner()) {
                 dispatchGesture("g_tap")
             }
@@ -683,15 +779,21 @@ class CapsuleService : NotificationListenerService() {
                 armNotifTimer()
                 return true
             }
-            if (mainPillNotificationSwipeTarget() && abs(dx) > dp(36) && abs(dx) > abs(dy)) {
-                finishSwipe(dx, vx)
-                return true
-            }
             if (abs(dx) < dp(30) && abs(dy) < dp(30)) return false
             val key = if (abs(dx) > abs(dy)) {
                 if (dx > 0) "g_right" else "g_left"
             } else {
                 if (dy > 0) "g_down" else "g_up"
+            }
+            // An explicitly assigned image gesture is user intent. Let it win over the
+            // notification-specific horizontal dismiss gesture on the main pill.
+            if (key != "g_down" && isImageWidgetGesture(key)) {
+                dispatchGesture(key)
+                return true
+            }
+            if (mainPillNotificationSwipeTarget() && abs(dx) > dp(36) && abs(dx) > abs(dy)) {
+                finishSwipe(dx, vx)
+                return true
             }
             dispatchGesture(key)
             return true
@@ -730,8 +832,12 @@ class CapsuleService : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
+        managerListener = this
+        handler.removeCallbacks(listenerReconnectRunnable)
+        listenerReconnectAttempts = 0
         KeepAlive.markListenerConnected(this)
         KeepAlive.schedule(this)
+        PanelArchiveSummary.refresh(this)
         diag("listener connected")
         if (root != null) {
             reconcileMapsNavigationFromActiveNotifications("listener reconnect")
@@ -764,13 +870,23 @@ class CapsuleService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        if (managerListener === this) managerListener = null
         KeepAlive.listenerConnected = false
         diag("listener disconnected (Android disconnected the notification listener)")
         teardown()
-        NotificationListenerService.requestRebind(ComponentName(this, CapsuleService::class.java))
+        handler.removeCallbacks(listenerReconnectRunnable)
+        listenerReconnectAttempts = 0
+        if (KeepAlive.isListenerEnabled(this)) {
+            NotificationListenerService.requestRebind(ComponentName(this, CapsuleService::class.java))
+            handler.postDelayed(listenerReconnectRunnable, 2_000L)
+            KeepAlive.schedule(this, 30_000L)
+        }
     }
 
     override fun onDestroy() {
+        if (managerListener === this) managerListener = null
+        handler.removeCallbacks(listenerReconnectRunnable)
+        handler.removeCallbacks(restoreMotionAfterLag)
         KeepAlive.listenerConnected = false
         diag("service destroyed")
         teardown()
@@ -823,6 +939,7 @@ class CapsuleService : NotificationListenerService() {
         stopSpring()
         cancelChargeIconFlight()
         cancelMediaArtFlight()
+        cancelMapArrowFlight()
         pillEdgeAnimator?.cancel()
         pillEdgeAnimator = null
         clearSnapshot()
@@ -847,6 +964,7 @@ class CapsuleService : NotificationListenerService() {
         root = null
         pill = null
         expanded = false
+        renderedActivityOwnerId = null
         showingNotif = false
         callActive = false
         callKey = null
@@ -863,6 +981,8 @@ class CapsuleService : NotificationListenerService() {
 
     private fun buildOverlay() {
         val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        slowFrameThresholdSeconds = display?.refreshRate?.takeIf { it > 0f }
+            ?.let { (2f / it).coerceIn(0.028f, 0.05f) } ?: 0.032f
         uiCtx = createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
         wm = uiCtx.getSystemService(WindowManager::class.java)
 
@@ -885,6 +1005,9 @@ class CapsuleService : NotificationListenerService() {
         val topKey = if (land) "topYL" else "topY"
         val offKey = if (land) "offXL" else "offX"
         if (prefs.contains(topKey)) topY = dp(prefs.getInt(topKey, 0))
+        // Align inside the top status-bar/cutout area; saved positions cannot push the pill
+        // down the screen. Android still keeps protected system windows above app overlays.
+        topY = topY.coerceIn(0, (cut?.bottom ?: dp(28)).coerceAtLeast(0))
         val offX = dp(prefs.getInt(offKey, 0))
         resolvedTopY = topY
         resolvedOffX = offX
@@ -1037,7 +1160,10 @@ class CapsuleService : NotificationListenerService() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             isFocusable = true
             contentDescription = "Play or pause playback"
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                marginStart = dp(6)
+                marginEnd = dp(10)
+            }
             setOnClickListener { togglePlay(); peek(4000) }
         }
         btnForward10 = control(R.drawable.ic_forward_10, pillStyle().primary) {
@@ -1113,7 +1239,8 @@ class CapsuleService : NotificationListenerService() {
         }
 
         widgetImage = ImageView(uiCtx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            // Preserve the full selected image when the widget's aspect ratio differs.
+            scaleType = ImageView.ScaleType.FIT_CENTER
             clipToOutline = true
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             background = GradientDrawable().apply {
@@ -1126,7 +1253,9 @@ class CapsuleService : NotificationListenerService() {
                 LinearLayout.LayoutParams.MATCH_PARENT
             ).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) }
         }
-        widgetBitmap = if (prefs.getBoolean("imageWidget", false)) loadWidgetImage() else null
+        widgetBitmap = if (prefs.getBoolean("imageWidget", false) || prefs.getString("widgetImage", null) != null) {
+            loadWidgetImage()
+        } else null
         widgetImage.setImageBitmap(widgetBitmap)
         qsGrid = GridLayout(uiCtx).apply {
             columnCount = QS_COLS
@@ -1390,14 +1519,13 @@ class CapsuleService : NotificationListenerService() {
             addView(navMid)
             addView(navRight)
             addView(TextView(uiCtx).apply {
-                text = "×"
-                contentDescription = "Exit Maps navigation pill"
+                text = "⌄"
+                contentDescription = "Collapse Maps details"
                 setTextColor(0xFFDDE5F0.toInt())
                 textSize = 24f
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(40))
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(40)).apply { marginEnd = dp(12) }
                 setOnClickListener {
-                    prefs.edit().putBoolean("mapsInfo", false).apply()
                     setExpanded(false)
                     applyVisibility()
                 }
@@ -1668,21 +1796,14 @@ class CapsuleService : NotificationListenerService() {
         }
         notificationControlAppearanceSignature = ""
         notificationActionsRow = LinearLayout(uiCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
+                .apply { marginStart = dp(8) }
+            visibility = View.GONE
         }
         actionBtns.forEach { notificationActionsRow.addView(it) }
-        notificationActionsScroll = android.widget.HorizontalScrollView(uiCtx).apply {
-            isHorizontalScrollBarEnabled = false
-            isFillViewport = true
-            overScrollMode = View.OVER_SCROLL_NEVER
-            clipToPadding = false
-            visibility = View.GONE
-            addView(notificationActionsRow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-        }
+        artRow.addView(notificationActionsRow)
         quickReplyButtonsRow = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1712,9 +1833,6 @@ class CapsuleService : NotificationListenerService() {
             visibility = View.GONE
             addView(notificationNavigationRow)
         }
-        replyRow.addView(notificationActionsScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
         replyRow.addView(quickReplyButtonsScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) })
@@ -1725,7 +1843,7 @@ class CapsuleService : NotificationListenerService() {
         row.addView(callControlsRow)
         applyTextStyle()
         notificationBubbleSlotActive = shouldShowNotificationBubble()
-        notificationBubbleLastSlotWidth = if (notificationBubbleSlotActive) dp(112) else 0
+        notificationBubbleLastSlotWidth = if (notificationBubbleSlotActive) notificationBubbleWidthPx() else 0
         activityBubbleSlotActive = shouldShowActivityBubble()
         activityBubbleLastSlotWidth = if (activityBubbleSlotActive) dp(80) + activityBubbleBadgeReserve() else 0
         val wrap = object : FrameLayout(uiCtx) {
@@ -1813,10 +1931,13 @@ class CapsuleService : NotificationListenerService() {
                 return super.onInterceptTouchEvent(event)
             }
         }.apply {
+            clipChildren = false
+            clipToPadding = false
             setOnTouchListener { _, e -> onPillTouch(e) }
             val badgeCorner = prefs.getString("notificationBadgeCorner", "top_end")
                 ?.takeIf { it in setOf("top_start", "top_end", "bottom_start", "bottom_end", "right_side") } ?: "top_end"
-            val sideBadgeSpace = if (badgeCorner == "right_side") dp(56) else 0
+            resolvedBadgeCorner = badgeCorner
+            val sideBadgeSpace = if (badgeCorner == "right_side") dp(notificationMainBadgeWidthDp() + 8) else 0
             val leftNotificationSpace = notificationBubbleSlot()
             val rightBubbleSpace = activityBubbleSlot()
             addView(
@@ -1855,7 +1976,15 @@ class CapsuleService : NotificationListenerService() {
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
+            notificationBadgeIconStack = FrameLayout(uiCtx).apply {
+                clipChildren = false
+                clipToPadding = false
+                visibility = View.GONE
+                contentDescription = "Recent notification apps"
+            }
             notificationBadgeTarget = FrameLayout(uiCtx).apply {
+                clipChildren = false
+                clipToPadding = false
                 isClickable = true
                 isFocusable = true
                 contentDescription = "Unread notifications"
@@ -1930,9 +2059,20 @@ class CapsuleService : NotificationListenerService() {
                         else -> { topMargin = dp(1); rightMargin = dp(1) }
                     }
                 })
+                addView(notificationBadgeIconStack, FrameLayout.LayoutParams(
+                    dp(notificationStackContentWidthDp()), dp(notificationStackIconSizeDp() + 6), visibleBadgeGravity
+                ).apply {
+                    when (badgeCorner) {
+                        "top_start" -> { topMargin = 0; leftMargin = dp(1) }
+                        "bottom_start" -> { bottomMargin = 0; leftMargin = dp(1) }
+                        "bottom_end" -> { bottomMargin = 0; rightMargin = dp(1) }
+                        "right_side" -> { leftMargin = dp(1); rightMargin = dp(1) }
+                        else -> { topMargin = 0; rightMargin = dp(1) }
+                    }
+                })
             }
             addView(notificationBadgeTarget, FrameLayout.LayoutParams(
-                dp(44), dp(44), badgeGravity
+                dp(notificationMainBadgeWidthDp()), dp(44), badgeGravity
             ).apply {
                 if (badgeCorner == "right_side") rightMargin = pad
                 if (badgeCorner == "top_start" || badgeCorner == "bottom_start") leftMargin = pad + leftNotificationSpace
@@ -2008,6 +2148,13 @@ class CapsuleService : NotificationListenerService() {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pillStyle().accent) }
                 layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(8); marginEnd = dp(6) }
             }
+            notificationBubbleIconStack = FrameLayout(uiCtx).apply {
+                clipChildren = false
+                clipToPadding = false
+                layoutParams = LinearLayout.LayoutParams(dp(notificationStackContentWidthDp()), dp(34)).apply { marginStart = dp(12) }
+                visibility = View.GONE
+                contentDescription = "Recent notification apps"
+            }
             notificationBubbleTitle = TextView(uiCtx).apply {
                 setTextColor(pillStyle().primary)
                 textSize = 10f
@@ -2032,21 +2179,23 @@ class CapsuleService : NotificationListenerService() {
                 alpha = if (notificationBubbleSlotActive) 1f else 0f
                 contentDescription = "Latest notification. Tap or swipe down to expand; swipe left or right to dismiss."
                 addView(notificationBubbleIcon)
-                addView(LinearLayout(uiCtx).apply {
+                notificationBubbleText = LinearLayout(uiCtx).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         .apply { marginEnd = dp(8) }
                     addView(notificationBubbleTitle)
                     addView(notificationBubbleBody)
-                })
+                }
+                addView(notificationBubbleText)
+                addView(notificationBubbleIconStack)
                 setOnClickListener {
                     openNotificationBubble(notificationBubbleGestureKey ?: notificationBubbleKey)
                 }
                 setOnTouchListener { _, event -> onNotificationBubbleTouch(event) }
             }
             addView(notificationBubble, FrameLayout.LayoutParams(
-                dp(112), dp(48), Gravity.CENTER_VERTICAL or Gravity.LEFT
+                notificationBubbleWidthPx(), dp(48), Gravity.CENTER_VERTICAL or Gravity.LEFT
             ).apply { leftMargin = pad + dp(4) })
             lastActivityBubbleVisible = activityBubbleSlotActive
         }
@@ -2084,6 +2233,7 @@ class CapsuleService : NotificationListenerService() {
         applyVisibility()
         createPillLocalBlurBeforeMainWindow()
         wm.addView(wrap, lp)
+        diag("pill window layer: app overlay")
         attachPillLocalBlurSync(wrap)
     }
 
@@ -2105,6 +2255,35 @@ class CapsuleService : NotificationListenerService() {
         else -> Gravity.START
     }
 
+    private fun notificationActionColumnWidthPx(): Int {
+        if (notifLevel < 2 || notifActions.isEmpty()) return 0
+        val minWidth = dp(prefs.getInt("notifActionMinWidth", 56).coerceIn(44, 120))
+        val actionSize = prefs.getInt("notifActionSize", 48).coerceIn(44, 60)
+        val textSize = (actionSize * 0.30f).coerceIn(13f, 17f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.textSize = android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, textSize, resources.displayMetrics
+            )
+        }
+        val labelWidth = notifActions.take(actionBtns.size).maxOfOrNull { action ->
+            (paint.measureText(action.title?.toString().orEmpty()).toInt() + dp(20))
+        } ?: minWidth
+        val iconScale = prefs.getInt("sectionIconScale_notifications", 100).coerceIn(70, 160) / 100f
+        val iconWidth = (dp(40) * iconScale).toInt().coerceIn(dp(24), dp(80))
+        val spacePreservingText = (expandedTargetWidth() - iconWidth - dp(36 + 72) - notificationActionTrailingInsetPx())
+            .coerceAtLeast(minWidth)
+        val maxWidth = minOf(dp(144), spacePreservingText)
+        return maxOf(minWidth, labelWidth).coerceAtMost(maxWidth)
+    }
+
+    private fun notificationActionTrailingInsetPx(): Int = dp(12)
+
+    private fun notificationActionColumnGravity(): Int = when (prefs.getString("notifActionPosition", "start")) {
+        "center" -> Gravity.CENTER_VERTICAL
+        "end" -> Gravity.BOTTOM
+        else -> Gravity.TOP
+    }
+
     /** Apply notification-control styling independently for app actions and quick replies. */
     private fun applyNotificationControlAppearance() {
         if (!::notificationActionsRow.isInitialized || !::quickReplyButtonsRow.isInitialized) return
@@ -2117,12 +2296,21 @@ class CapsuleService : NotificationListenerService() {
         val actionMinWidth = prefs.getInt("notifActionMinWidth", 56).coerceIn(44, 120)
         val replyMinWidth = prefs.getInt("quickReplyMinWidth", 56).coerceIn(44, 120)
         val actionPosition = prefs.getString("notifActionPosition", "start") ?: "start"
+        val actionColumnWidth = notificationActionColumnWidthPx()
         val replyPosition = prefs.getString("quickReplyPosition", "start") ?: "start"
         val signature = listOf(actionStyle, replyStyle, actionSize, replySize, actionMinWidth, replyMinWidth,
-            actionPosition, replyPosition, pillStyle().id).joinToString("|")
+            actionColumnWidth, notifActions.map { it.title?.toString().orEmpty() }, actionPosition, replyPosition, pillStyle().id).joinToString("|")
         if (signature == notificationControlAppearanceSignature) return
         notificationControlAppearanceSignature = signature
-        notificationActionsRow.gravity = Gravity.CENTER_VERTICAL or notificationControlAlignment("notifActionPosition")
+        notificationActionsRow.layoutParams = (notificationActionsRow.layoutParams as? LinearLayout.LayoutParams
+            ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)).apply {
+            width = actionColumnWidth
+            height = LinearLayout.LayoutParams.WRAP_CONTENT
+            marginStart = dp(8)
+            marginEnd = notificationActionTrailingInsetPx()
+            gravity = notificationActionColumnGravity()
+        }
+        notificationActionsRow.gravity = Gravity.CENTER_HORIZONTAL
         quickReplyButtonsRow.gravity = Gravity.CENTER_VERTICAL or notificationControlAlignment("quickReplyPosition")
 
         fun styleButtons(buttons: List<TextView>, styleName: String, sizeDp: Int, minWidthDp: Int) {
@@ -2135,8 +2323,17 @@ class CapsuleService : NotificationListenerService() {
                 button.gravity = Gravity.CENTER
                 button.setTextColor(foreground)
                 button.textSize = (sizeDp * 0.30f).coerceIn(13f, 17f)
+                if (buttons === actionBtns) {
+                    button.isSingleLine = false
+                    button.maxLines = 2
+                    button.ellipsize = TextUtils.TruncateAt.END
+                } else {
+                    button.isSingleLine = true
+                    button.maxLines = 1
+                }
                 button.minHeight = dp(sizeDp)
                 button.minWidth = dp(minWidthDp.coerceAtLeast(44))
+                if (buttons === actionBtns) button.maxWidth = actionColumnWidth
                 button.setPadding(dp(10), 0, dp(10), 0)
                 button.background = GradientDrawable().apply {
                     cornerRadius = dp(sizeDp / 2).toFloat()
@@ -2154,9 +2351,14 @@ class CapsuleService : NotificationListenerService() {
                 }
                 (button.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
                     params.height = dp(sizeDp)
-                    params.width = LinearLayout.LayoutParams.WRAP_CONTENT
-                    params.marginStart = if (index == 0) 0 else dp(6)
-                    params.marginEnd = dp(2)
+                    params.width = if (buttons === actionBtns) actionColumnWidth else LinearLayout.LayoutParams.WRAP_CONTENT
+                    params.marginStart = if (buttons !== actionBtns && index > 0) dp(6) else 0
+                    params.marginEnd = when {
+                        buttons === actionBtns -> 0
+                        index == buttons.lastIndex -> dp(12)
+                        else -> dp(2)
+                    }
+                    params.topMargin = if (buttons === actionBtns && index > 0) dp(4) else 0
                     button.layoutParams = params
                 }
             }
@@ -2169,6 +2371,7 @@ class CapsuleService : NotificationListenerService() {
     // is a window-level effect and some OEM builds blur far beyond the rounded pill.
     // We therefore use a translucent, bordered surface instead of blurring the whole screen.
     private fun surfaceColor(rgb: Int, opaqueAlpha: Int, glass: Boolean): Int {
+        if (glass && !prefs.getBoolean("pillBlurTintEnabled", true)) return Color.TRANSPARENT
         val alpha = if (glass) 158 else opaqueAlpha
         return (alpha shl 24) or (rgb and 0x00FFFFFF)
     }
@@ -2217,10 +2420,15 @@ class CapsuleService : NotificationListenerService() {
         runCatching { uiCtx.getColor(android.R.color.system_accent1_200) }.getOrDefault(pillStyle().accent)
     } else pillStyle().accent
 
-    private fun themedSurface(cornerRadiusDp: Int): GradientDrawable = GradientDrawable().apply {
+    private fun themedSurface(cornerRadiusDp: Int, surfaceKey: String = "mainPill"): GradientDrawable = GradientDrawable().apply {
         val style = pillStyle()
         val glass = prefs.getBoolean("blur", false) || prefs.getBoolean("pillLocalBlur", false)
         cornerRadius = dp(if (cornerRadiusDp >= 36) 40 else style.cornerDp).toFloat()
+        if (!glass && prefs.getString("${surfaceKey}Surface", "theme") == "custom") {
+            setColor(prefs.getInt("${surfaceKey}Color", 0xFF17191D.toInt()))
+            setStroke(dp(1), style.outline)
+            return@apply
+        }
         orientation = GradientDrawable.Orientation.TOP_BOTTOM
         colors = intArrayOf(
             surfaceColor(style.top, 0xF4, glass),
@@ -2229,7 +2437,7 @@ class CapsuleService : NotificationListenerService() {
         setStroke(dp(1), if (glass && style.id == "capsule") 0x66FFFFFF else style.outline)
     }
 
-    private fun themeBackground() = themedSurface(pillStyle().cornerDp)
+    private fun themeBackground() = themedSurface(pillStyle().cornerDp, "mainPill")
 
     // Frosted glass and system backdrop blur are separate controls. Backdrop blur is
     // opt-in because some OEM compositors can spill it beyond the pill's rounded outline.
@@ -2241,7 +2449,7 @@ class CapsuleService : NotificationListenerService() {
             runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
         if (requested && supported) {
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            lp.setBlurBehindRadius(dp(prefs.getInt("pillBlurRadius", 40).coerceIn(10, 100)))
+            lp.setBlurBehindRadius(dp(prefs.getInt("pillBlurRadius", 40).coerceIn(0, 100)))
             diag("pill backdrop blur enabled")
         } else {
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
@@ -2288,7 +2496,7 @@ class CapsuleService : NotificationListenerService() {
             window.setBackgroundDrawable(pillLocalBlurSurface())
             pillLocalBlurDialog = dialog
             dialog.show()
-            window.setBackgroundBlurRadius(dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(10, 100)))
+            window.setBackgroundBlurRadius(dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(0, 100)))
             val attributes = window.attributes
             attributes.gravity = Gravity.TOP or Gravity.LEFT
             attributes.width = 1
@@ -2338,7 +2546,7 @@ class CapsuleService : NotificationListenerService() {
         pillLocalBlurBounds.set(bounds)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val radius = if (runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)) {
-                dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(10, 100))
+                dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(0, 100))
             } else 0
             runCatching { window.setBackgroundBlurRadius(radius) }
         }
@@ -2354,7 +2562,7 @@ class CapsuleService : NotificationListenerService() {
                     rebuildOverlay()
                     return@uiPost
                 }
-                val radius = if (enabled) dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(10, 100)) else 0
+                val radius = if (enabled) dp(prefs.getInt("pillLocalBlurRadius", 40).coerceIn(0, 100)) else 0
                 runCatching { pillLocalBlurDialog?.window?.setBackgroundBlurRadius(radius) }
                 if (!enabled) diag("pill-only blur disabled by system; using translucent surface")
                 syncPillLocalBlurBounds(force = true)
@@ -2391,22 +2599,32 @@ class CapsuleService : NotificationListenerService() {
     }
 
     private fun widgetActive(): Boolean {
-        if (widgetBitmap == null || !expanded || callActive || showingNotif) return false
+        if (widgetBitmap == null || !expanded || qsActive()) return false
+        // A configured gesture is explicit intent and may temporarily use the main surface.
+        // The automatic widget setting remains an idle-only fallback.
         if (imageOpen) return true
-        val mediaOwnsExpandedSurface = showMusic() && controller != null &&
-            (mediaIsPlaying() || mediaSessionCanResume())
-        return prefs.getBoolean("imageWidget", false) && !mediaOwnsExpandedSurface
+        if (callActive || showingNotif) return false
+        // The automatic image setting is an idle fallback; live activities retain priority
+        // unless the user explicitly opened the image through a gesture.
+        if (presentationState().foreground != null) return false
+        return prefs.getBoolean("imageWidget", false)
     }
 
-    // Loads the chosen picture, scaled down so it stays light in memory
+    // Decode close to the physical screen size: an 800px cap visibly softens a large widget.
     private fun loadWidgetImage(): Bitmap? {
         val uri = prefs.getString("widgetImage", null) ?: return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val screenLimit = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                .coerceAtMost(2048)
             var sample = 1
-            while (bounds.outWidth / sample > 800 || bounds.outHeight / sample > 800) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            while (bounds.outWidth / sample > screenLimit || bounds.outHeight / sample > screenLimit) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inScaled = false
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
             contentResolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it, null, opts) }
         }.getOrNull()
     }
@@ -2544,6 +2762,10 @@ class CapsuleService : NotificationListenerService() {
         val nextId = kind.id
         val changed = activityBubbleKey != null && activityBubbleKey != nextId
         activityBubbleKey = nextId
+        activityBubble.background = themedSurface(
+            pillStyle().cornerDp,
+            if (kind == CapsuleActivityKind.CHARGING) "chargingPill" else "mainPill"
+        )
         val packageLabel = controller?.packageName?.let(::appLabel)
         val text = when (kind) {
             CapsuleActivityKind.MEDIA -> controller?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
@@ -2617,10 +2839,24 @@ class CapsuleService : NotificationListenerService() {
         notificationBubbleIcon.setImageDrawable(appIcon(item.pkg))
         notificationBubbleTitle.text = item.title.ifBlank { appLabel(item.pkg) }
         notificationBubbleBody.text = item.body.ifBlank { appLabel(item.pkg) }
+        val stackIcons = notificationStackActive(main = false)
+        notificationBubbleIcon.visibility = vis(!stackIcons)
+        notificationBubbleText.visibility = vis(!stackIcons)
+        notificationBubbleIconStack.visibility = vis(stackIcons)
+        if (stackIcons) renderNotificationIconStack(notificationBubbleIconStack, notificationStackIconSizeDp())
+        (notificationBubbleIconStack.layoutParams as? LinearLayout.LayoutParams)?.let { stackParams ->
+            stackParams.width = dp(notificationStackContentWidthDp())
+            stackParams.height = dp(notificationStackIconSizeDp() + 10)
+            notificationBubbleIconStack.layoutParams = stackParams
+        }
+        (notificationBubble.layoutParams as? FrameLayout.LayoutParams)?.let { bubbleParams ->
+            bubbleParams.width = notificationBubbleWidthPx()
+            notificationBubble.layoutParams = bubbleParams
+        }
         notificationBubble.contentDescription =
             "Latest notification from ${appLabel(item.pkg)}. ${item.title}. Tap to open, swipe left or right to dismiss."
         val style = pillStyle()
-        notificationBubble.background = themeBackground()
+        notificationBubble.background = themedSurface(pillStyle().cornerDp, "notificationPill")
         notificationBubbleTitle.setTextColor(style.primary)
         notificationBubbleBody.setTextColor(style.secondary)
         notificationBubbleIcon.background = GradientDrawable().apply {
@@ -2650,7 +2886,7 @@ class CapsuleService : NotificationListenerService() {
             val entering = !notificationBubbleTargetVisible
             notificationBubbleTargetVisible = true
             notificationBubbleHidePending = false
-            val requiredSlot = dp(112)
+            val requiredSlot = notificationBubbleWidthPx()
             if (!notificationBubbleSlotActive || notificationBubbleLastSlotWidth != requiredSlot) {
                 notificationBubbleSlotActive = true
                 notificationBubbleLastSlotWidth = requiredSlot
@@ -3034,13 +3270,36 @@ class CapsuleService : NotificationListenerService() {
         title.setTextColor(if (useApp) color else Color.WHITE)
     }
 
-    // Keeps the last ten notifications, shown in the History screen
-    private fun recordHistory(pkg: String, t: String, body: String) {
-        val h = getSharedPreferences("history", MODE_PRIVATE)
-        val time = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-        val lines = (h.getString("list", "") ?: "").split("\n").filter { it.isNotBlank() }
-        val entry = "$time|$pkg|${t.replace("\n", " ")}|${body.replace("\n", " ")}"
-        h.edit().putString("list", (listOf(entry) + lines).take(10).joinToString("\n")).apply()
+    // Save complete readable notification text locally when the user has opted into history.
+    private fun recordHistory(sbn: StatusBarNotification, title: String) {
+        val extras = sbn.notification.extras
+        val expandedTitle = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+            ?.takeIf { it.isNotBlank() } ?: title
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.map { it.toString() }?.filter { it.isNotBlank() }.orEmpty()
+        val primaryBody = when {
+            bigText.isNotBlank() -> bigText
+            textLines.isNotEmpty() -> textLines.joinToString("\n")
+            else -> extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        }
+        val supportingText = listOf(
+            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
+            extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()
+        ).filterNotNull().map { it.trim() }.filter { it.isNotEmpty() }
+        val fullBody = (listOf(primaryBody.trim()) + supportingText).filter { it.isNotEmpty() }.distinct()
+            .joinToString("\n")
+        val historyPrefs = getSharedPreferences(NotificationHistoryStore.PREFS_NAME, MODE_PRIVATE)
+        NotificationHistoryStore.record(
+            historyPrefs, sbn.key, sbn.packageName, expandedTitle, fullBody, sbn.postTime,
+            autoArchived = NotificationArchiveSettings.isEnabled(this, sbn.packageName)
+        )
+        NotificationHistoryStore.prune(
+            historyPrefs,
+            prefs.getInt("historyRetentionDays", 0),
+            prefs.getInt("historyMaxEntries", 500)
+        )
     }
 
     private fun haptic() {
@@ -3602,6 +3861,9 @@ class CapsuleService : NotificationListenerService() {
         runAction(action)
     }
 
+    private fun isImageWidgetGesture(key: String): Boolean =
+        prefs.getString(key, CapsulePrefs.defaultFor(key)) == "image_widget"
+
     private fun runAction(action: String) {
         when (action) {
             "expand" -> if (expanded) {
@@ -3622,6 +3884,7 @@ class CapsuleService : NotificationListenerService() {
             "open_camera" -> launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
             "open_dialer" -> launch(Intent(Intent.ACTION_DIAL))
             "image_widget" -> {
+                if (widgetBitmap == null) widgetBitmap = loadWidgetImage()
                 if (widgetBitmap != null) {
                     imageOpen = !imageOpen
                     if (imageOpen) qsOpen = false
@@ -3696,6 +3959,38 @@ class CapsuleService : NotificationListenerService() {
         if (i == null) return
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(i) }
+    }
+
+    /** Open the notification that is actually displayed; keep it queued if launch fails. */
+    private fun openDisplayedNotificationSource(): Boolean {
+        val contentIntent = notifIntent
+        if (contentIntent != null) {
+            try {
+                contentIntent.send()
+                diag("expanded notification content intent sent")
+                return true
+            } catch (error: PendingIntent.CanceledException) {
+                diag("expanded notification content intent unavailable: ${error.javaClass.simpleName}")
+            } catch (error: RuntimeException) {
+                diag("expanded notification content intent failed: ${error.javaClass.simpleName}")
+            }
+        }
+
+        val key = notifKey
+        val sourcePackage = key?.let { notificationQueue[it]?.pkg } ?: runCatching {
+            activeNotifications?.firstOrNull { it.key == key }?.packageName
+        }.getOrNull()
+        val launchIntent = sourcePackage?.let(packageManager::getLaunchIntentForPackage)
+            ?: return false
+        return try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launchIntent)
+            diag("expanded notification app fallback launched")
+            true
+        } catch (error: RuntimeException) {
+            diag("expanded notification app fallback failed: ${error.javaClass.simpleName}")
+            false
+        }
     }
 
     private fun togglePlay() {
@@ -3812,10 +4107,35 @@ class CapsuleService : NotificationListenerService() {
 
     private fun refreshNotificationBadge() {
         if (!::notificationBadge.isInitialized) return
+        val previousTargetWidth = (notificationBadgeTarget.layoutParams as? FrameLayout.LayoutParams)?.width
         val total = notificationQueue.size + notificationOverflow
         notificationBadge.text = if (notificationOverflow > 0) "20+" else total.toString()
         notificationBadgeTarget.contentDescription = "$total unread notifications. Tap to open the latest notification"
-        notificationBadge.visibility = vis(total > 0)
+        val iconStackMode = notificationStackActive(main = true)
+        notificationBadge.visibility = vis(total > 0 && !iconStackMode)
+        notificationBadgeIconStack.visibility = vis(total > 0 && iconStackMode)
+        (notificationBadgeTarget.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+            val expectedWidth = dp(notificationMainBadgeWidthDp())
+            if (params.width != expectedWidth) {
+                params.width = expectedWidth
+                notificationBadgeTarget.layoutParams = params
+            }
+        }
+        (notificationBadgeIconStack.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+            val expectedWidth = dp(notificationStackContentWidthDp())
+            val expectedHeight = dp(notificationStackIconSizeDp() + 6)
+            if (params.width != expectedWidth || params.height != expectedHeight) {
+                params.width = expectedWidth
+                params.height = expectedHeight
+                notificationBadgeIconStack.layoutParams = params
+            }
+        }
+        if (total > 0 && iconStackMode) renderNotificationIconStack(notificationBadgeIconStack, notificationStackIconSizeDp())
+        if (previousTargetWidth != dp(notificationMainBadgeWidthDp())) {
+            syncOverlayRowInsets()
+            if (::activityBubble.isInitialized) renderActivityBubble(presentationState().secondary)
+            animateSize()
+        }
         if (::mediaNotificationCard.isInitialized) renderMediaNotificationCard()
         if (::notificationBubble.isInitialized) updateNotificationBubble(presentationState())
         updateLockscreenNotificationSummary(total)
@@ -3862,12 +4182,13 @@ class CapsuleService : NotificationListenerService() {
         if (corner == "right_side") Gravity.CENTER_VERTICAL or Gravity.LEFT else notificationBadgeGravity(corner)
 
     private fun sideBadgeSlot(): Int =
-        if (prefs.getString("notificationBadgeCorner", "top_end") == "right_side") dp(56) else 0
+        if (prefs.getString("notificationBadgeCorner", "top_end") == "right_side") dp(notificationMainBadgeWidthDp() + 8) else 0
 
     private fun activityBubbleBadgeReserve(): Int {
         if (notificationBubbleSlotActive || (notificationQueue.isEmpty() && notificationOverflow == 0)) return 0
         val corner = prefs.getString("notificationBadgeCorner", "top_end")
-        return if (corner == "top_end" || corner == "bottom_end") dp(48) else 0
+        val reserve = notificationMainBadgeWidthDp() + 8
+        return if (corner == "top_end" || corner == "bottom_end") dp(reserve) else 0
     }
 
     /** Keep the side bubble and a right-corner queue badge in separate hit regions. */
@@ -3875,7 +4196,31 @@ class CapsuleService : NotificationListenerService() {
         if (activityBubbleSlotActive) dp(80) + activityBubbleBadgeReserve() else 0
 
     private fun notificationBubbleSlot(): Int =
-        if (notificationBubbleSlotActive) dp(112) else 0
+        if (notificationBubbleSlotActive) notificationBubbleWidthPx() else 0
+
+    private fun notificationCountForStack(): Int = notificationQueue.size.coerceAtMost(3)
+
+    private fun notificationStackActive(main: Boolean): Boolean =
+        notificationQueue.size + notificationOverflow > 1 && prefs.getBoolean(
+            if (main) "notificationIconStackMain" else "notificationIconStackLeft", false
+        )
+
+    private fun notificationStackIconSizeDp(): Int =
+        prefs.getInt("notificationStackIconSize", 24).coerceIn(16, 36)
+
+    private fun notificationStackContentWidthDp(iconDp: Int = notificationStackIconSizeDp()): Int {
+        val count = notificationCountForStack().coerceAtLeast(1)
+        val overlap = (iconDp * 0.58f).toInt().coerceAtLeast(1)
+        return iconDp + (count - 1) * overlap
+    }
+
+    private fun notificationBubbleWidthPx(): Int = if (notificationStackActive(main = false)) {
+        dp(notificationStackContentWidthDp() + 20)
+    } else dp(112)
+
+    private fun notificationMainBadgeWidthDp(): Int = if (notificationStackActive(main = true)) {
+        notificationStackContentWidthDp() + 8
+    } else 44
 
     private fun overlayRightSlots(includeActivityBubble: Boolean = !expanded): Int =
         sideBadgeSlot() + if (includeActivityBubble) activityBubbleSlot() else 0
@@ -3908,6 +4253,7 @@ class CapsuleService : NotificationListenerService() {
 
     private fun setNotificationBadgeCorner(corner: String) {
         if (!::notificationBadgeTarget.isInitialized || !::notificationBadge.isInitialized) return
+        resolvedBadgeCorner = corner
         val targetGravity = notificationBadgeGravity(corner)
         val contentGravity = notificationBadgeContentGravity(corner)
         val targetParams = notificationBadgeTarget.layoutParams as? FrameLayout.LayoutParams ?: return
@@ -3927,13 +4273,25 @@ class CapsuleService : NotificationListenerService() {
             else -> { badgeParams.topMargin = dp(1); badgeParams.rightMargin = dp(1) }
         }
         notificationBadge.layoutParams = badgeParams
+        (notificationBadgeIconStack.layoutParams as? FrameLayout.LayoutParams)?.let { stackParams ->
+            stackParams.gravity = contentGravity
+            stackParams.setMargins(0, 0, 0, 0)
+            when (corner) {
+                "top_start" -> { stackParams.topMargin = 0; stackParams.leftMargin = dp(1) }
+                "bottom_start" -> { stackParams.bottomMargin = 0; stackParams.leftMargin = dp(1) }
+                "bottom_end" -> { stackParams.bottomMargin = 0; stackParams.rightMargin = dp(1) }
+                "right_side" -> { stackParams.leftMargin = dp(1); stackParams.rightMargin = dp(1) }
+                else -> { stackParams.topMargin = 0; stackParams.rightMargin = dp(1) }
+            }
+            notificationBadgeIconStack.layoutParams = stackParams
+        }
     }
 
     /** Keep the preferred corner when clear; otherwise move the badge away from visible controls. */
     private fun avoidNotificationBadgeOverlap() {
         if (!::notificationBadgeTarget.isInitialized || notificationBadge.visibility != View.VISIBLE) return
         val container = root ?: return
-        val size = dp(44)
+        val size = dp(notificationMainBadgeWidthDp())
         if (container.width < size || container.height < size) return
         val rootLocation = IntArray(2)
         container.getLocationOnScreen(rootLocation)
@@ -3974,8 +4332,14 @@ class CapsuleService : NotificationListenerService() {
                 w.toLong() * h
             }
         }
+        val currentOverlap = overlapArea(resolvedBadgeCorner)
+        val acceptableOverlap = size.toLong() * size * 18L / 100L
+        if (currentOverlap <= acceptableOverlap) return
         val bestCorner = candidates.minByOrNull(::overlapArea) ?: preferred
-        setNotificationBadgeCorner(bestCorner)
+        val improvement = currentOverlap - overlapArea(bestCorner)
+        if (bestCorner != resolvedBadgeCorner && improvement > size.toLong() * size / 8L) {
+            setNotificationBadgeCorner(bestCorner)
+        }
     }
 
     private fun currentMediaNotification(): PendingNotif? {
@@ -4136,11 +4500,20 @@ class CapsuleService : NotificationListenerService() {
 
     private fun runMediaNotificationAction(index: Int) {
         val action = currentMediaNotification()?.actions?.getOrNull(index) ?: return
-        runCatching { action.actionIntent.send() }
-        haptic()
-        mediaNotificationExpanded = false
-        renderMediaNotificationCard()
-        applyVisibility()
+        try {
+            action.actionIntent.send()
+            diag("media notification action sent: ${action.title}")
+            haptic()
+            mediaNotificationExpanded = false
+            renderMediaNotificationCard()
+            applyVisibility()
+        } catch (error: PendingIntent.CanceledException) {
+            diag("media notification action unavailable: ${error.javaClass.simpleName}")
+            android.widget.Toast.makeText(this, "This notification action is no longer available", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (error: RuntimeException) {
+            diag("media notification action failed: ${error.javaClass.simpleName}")
+            android.widget.Toast.makeText(this, "Could not run this notification action", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openNotificationBubble(key: String?) {
@@ -4253,15 +4626,37 @@ class CapsuleService : NotificationListenerService() {
             applyVisibility()
             return
         }
+        // Expansion targets the newly scheduled owner. Collapse belongs to the content
+        // still rendered on screen, which may differ after a timeout clears model state.
+        val transitionOwner = if (e) activityWinner() else renderedActivityOwnerId ?: activityWinner()
         if (!e) {
             mediaNotificationExpanded = false
             // Returning from a companion activity always restores the scheduler's stable main owner.
             focusedActivityId = null
         }
         val style = pillAnimationStyle()
-        val flight = style == "continuity" && motionEnabled() && prepareChargeIconFlight(e)
+        val chargingOwnsTransition = transitionOwner == "charging"
+        if (!chargingOwnsTransition) {
+            // An interrupted charging transition must not keep a detached ring image or
+            // its scale animation running over the newly focused activity.
+            cancelChargeIconFlight()
+            if (::chargeRing.isInitialized) {
+                chargeRing.animate().cancel()
+                chargeRing.scaleX = 1f
+                chargeRing.scaleY = 1f
+            }
+            if (::miniChargeRing.isInitialized) {
+                miniChargeRing.animate().cancel()
+                miniChargeRing.scaleX = 1f
+                miniChargeRing.scaleY = 1f
+            }
+        }
+        val flight = chargingOwnsTransition && style == "continuity" && motionEnabled() &&
+            prepareChargeIconFlight(e)
         val artFlight = style == "continuity" && motionEnabled() &&
             activityWinner() == "media" && !lockScreenActive() && prepareMediaArtFlight()
+        val mapFlight = style == "continuity" && motionEnabled() && mapsShown() &&
+            mapsUsesDirectionCard() && prepareMapArrowFlight(e)
         if (flight && e) chargeBox.alpha = 0f
         // Keep a visual copy of the expanded contents over the shrinking surface so
         // controls and details don't disappear before the collapse motion finishes.
@@ -4273,7 +4668,9 @@ class CapsuleService : NotificationListenerService() {
         // pill opens they fold toward it; as it closes they unfold from its edge.
         companionMotionExpansionOverride = !e
         try {
-            applyVisibility()
+            // This function already captured the outgoing contents above. Suppress the
+            // generic size-change snapshot here so it cannot replace the directional one.
+            applyVisibility(captureContentChanges = false)
         } finally {
             companionMotionExpansionOverride = priorCompanionDirection
         }
@@ -4281,8 +4678,9 @@ class CapsuleService : NotificationListenerService() {
         animateSize()
         if (flight) startChargeIconFlight(e)
         if (artFlight) startMediaArtFlight()
+        if (mapFlight) startMapArrowFlight(e)
         animatePillEdge(style)
-        if (style == "settling_dock") animateSettlingChargeIcon(e)
+        if (chargingOwnsTransition && style == "settling_dock") animateSettlingChargeIcon(e)
     }
 
     // Reference motion uses a restrained lit edge to make the active surface easier to track.
@@ -4392,7 +4790,8 @@ class CapsuleService : NotificationListenerService() {
                         from.right + (end.right - from.right) * f,
                         from.bottom + (end.bottom - from.bottom) * f
                     ))
-                    icon.alpha = f
+                    // Keep the real view hidden for the full flight. Crossfading it in
+                    // underneath the snapshot doubled the artwork at the endpoint.
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) {
@@ -4421,6 +4820,151 @@ class CapsuleService : NotificationListenerService() {
         mediaArtFlightBitmap?.takeIf { !it.isRecycled }?.recycle()
         mediaArtFlightBitmap = null
         if (::icon.isInitialized) icon.alpha = 1f
+    }
+
+    private fun mapMiniArrowRect(): RectF? {
+        val drawable = miniText.compoundDrawablesRelative[0] ?: miniText.compoundDrawables[0] ?: return null
+        val bounds = drawable.bounds
+        if (bounds.width() <= 0 || bounds.height() <= 0 || miniText.width <= 0 || miniText.height <= 0) return null
+        val loc = IntArray(2)
+        miniText.getLocationOnScreen(loc)
+        val rtl = miniText.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val left = if (rtl) miniText.width - miniText.paddingRight - bounds.width() else miniText.paddingLeft
+        val top = (miniText.height - bounds.height()) / 2
+        return RectF(
+            (loc[0] + left).toFloat(), (loc[1] + top).toFloat(),
+            (loc[0] + left + bounds.width()).toFloat(), (loc[1] + top + bounds.height()).toFloat()
+        )
+    }
+
+    private fun mapArrowViewRect(view: View): RectF? {
+        if (view.width <= 0 || view.height <= 0) return null
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        return RectF(loc[0].toFloat(), loc[1].toFloat(),
+            (loc[0] + view.width).toFloat(), (loc[1] + view.height).toFloat())
+    }
+
+    private fun prepareMapArrowFlight(expanding: Boolean): Boolean {
+        if (mapArrowFlightAnimator != null && mapArrowFlightBitmap?.isRecycled == false) {
+            mapArrowFlightAnimator?.cancel()
+            mapArrowFlightAnimator = null
+            navArrow.alpha = 0f
+            if (expanding) {
+                (miniText.compoundDrawablesRelative[0] ?: miniText.compoundDrawables[0])?.alpha = 0
+            }
+            return true
+        }
+        if (expanding && mapMiniArrowRect() == null) return false
+        if (!expanding && navArrow.visibility != View.VISIBLE) return false
+        val from = (if (expanding) mapMiniArrowRect() else mapArrowViewRect(navArrow)) ?: return false
+        val bitmap = if (expanding) {
+            val drawable = miniText.compoundDrawablesRelative[0] ?: miniText.compoundDrawables[0] ?: return false
+            val width = drawable.bounds.width().coerceAtLeast(1)
+            val height = drawable.bounds.height().coerceAtLeast(1)
+            runCatching {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { target ->
+                    val copy = drawable.constantState?.newDrawable(resources)?.mutate() ?: drawable.mutate()
+                    copy.setBounds(0, 0, width, height)
+                    copy.draw(Canvas(target))
+                }
+            }.getOrNull()
+        } else {
+            runCatching {
+                Bitmap.createBitmap(navArrow.width, navArrow.height, Bitmap.Config.ARGB_8888).also {
+                    navArrow.draw(Canvas(it))
+                }
+            }.getOrNull()
+        } ?: return false
+        mapArrowFlightBitmap?.takeIf { !it.isRecycled }?.recycle()
+        mapArrowFlightBitmap = bitmap
+        mapArrowFlightRect = from
+        if (expanding) {
+            val drawable = miniText.compoundDrawablesRelative[0] ?: miniText.compoundDrawables[0]
+            drawable?.alpha = 0
+            navArrow.alpha = 0f
+        } else {
+            navArrow.alpha = 0f
+        }
+        return true
+    }
+
+    private fun startMapArrowFlight(expanding: Boolean) {
+        val container = root as? FrameLayout ?: run { cancelMapArrowFlight(); return }
+        container.post {
+            val bitmap = mapArrowFlightBitmap
+            val endRect = if (expanding) mapArrowViewRect(navArrow) else mapMiniArrowRect()
+            if (bitmap == null || bitmap.isRecycled || endRect == null) {
+                cancelMapArrowFlight()
+                return@post
+            }
+            val image = mapArrowFlightView ?: ImageView(uiCtx).also {
+                it.scaleType = ImageView.ScaleType.FIT_CENTER
+                mapArrowFlightView = it
+                container.addView(it, FrameLayout.LayoutParams(1, 1))
+            }
+            image.setImageBitmap(bitmap)
+            image.visibility = View.VISIBLE
+            val from = RectF(mapArrowFlightRect)
+            val duration = when (prefs.getInt("springPreset", 1)) { 0 -> 260L; 2 -> 440L; else -> 340L }
+            fun place(rect: RectF) {
+                val rootLoc = IntArray(2)
+                container.getLocationOnScreen(rootLoc)
+                val params = image.layoutParams as FrameLayout.LayoutParams
+                params.width = rect.width().toInt().coerceAtLeast(1)
+                params.height = rect.height().toInt().coerceAtLeast(1)
+                params.leftMargin = (rect.left - rootLoc[0] - container.paddingLeft).toInt()
+                params.topMargin = (rect.top - rootLoc[1]).toInt()
+                image.layoutParams = params
+                mapArrowFlightRect.set(rect)
+            }
+            place(from)
+            val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                this.duration = duration
+                interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                addUpdateListener { value ->
+                    val f = value.animatedValue as Float
+                    val target = if (expanding) mapArrowViewRect(navArrow) else mapMiniArrowRect()
+                    if (target != null) place(RectF(
+                        from.left + (target.left - from.left) * f,
+                        from.top + (target.top - from.top) * f,
+                        from.right + (target.right - from.right) * f,
+                        from.bottom + (target.bottom - from.bottom) * f
+                    ))
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (mapArrowFlightAnimator !== animation) return
+                        mapArrowFlightAnimator = null
+                        cancelMapArrowFlight()
+                    }
+                })
+            }
+            mapArrowFlightAnimator = animator
+            animator.start()
+        }
+    }
+
+    private fun cancelMapArrowFlight(keepImage: Boolean = false) {
+        mapArrowFlightAnimator?.let { animator ->
+            mapArrowFlightAnimator = null
+            animator.cancel()
+        }
+        mapArrowFlightView?.let { view ->
+            view.setImageDrawable(null)
+            view.visibility = View.GONE
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+        }
+        mapArrowFlightView = null
+        if (::navArrow.isInitialized) navArrow.alpha = 1f
+        if (::miniText.isInitialized) {
+            miniText.compoundDrawablesRelative[0]?.alpha = 255
+            miniText.compoundDrawables[0]?.alpha = 255
+        }
+        if (!keepImage) {
+            mapArrowFlightBitmap?.takeIf { !it.isRecycled }?.recycle()
+            mapArrowFlightBitmap = null
+        }
     }
 
     private fun prepareChargeIconFlight(expanding: Boolean): Boolean {
@@ -4748,17 +5292,28 @@ class CapsuleService : NotificationListenerService() {
             val rows = (CapsulePrefs.qsItems.size + pinnedPackages().size + QS_COLS - 1) / QS_COLS
             return rows * dp(46) + dp(16)
         }
-        if (widgetActive()) return dp(prefs.getInt("imageHeight", 120))
+        if (widgetActive()) {
+            val displayHeightDp = (resources.displayMetrics.heightPixels / resources.displayMetrics.density).toInt()
+            val legacyPercent = (prefs.getInt("imageHeight", 120) * 100 / displayHeightDp.coerceAtLeast(1)).coerceIn(10, 80)
+            val percent = prefs.getInt("imageHeightPercent", legacyPercent).coerceIn(10, 80)
+            return dp((displayHeightDp * percent / 100).coerceAtMost(displayHeightDp * 80 / 100))
+        }
         if (idleTasksPreviewVisible()) {
             val tasks = CapsuleTaskStore.filtered(
                 prefs,
                 prefs.getString("taskPreviewList", CapsuleTaskStore.ALL_LISTS) ?: CapsuleTaskStore.ALL_LISTS
             )
-            val count = minOf(tasks.size, prefs.getInt("taskPreviewLimit", 3).coerceIn(1, 8))
-            val desired = dp(82 + count * 36)
+            val limit = prefs.getInt("taskPreviewLimit", 3).coerceIn(1, 8)
+            val pageCount = ((tasks.size + limit - 1) / limit).coerceAtLeast(1)
+            taskPreviewPage = taskPreviewPage.coerceIn(0, pageCount - 1)
+            val count = minOf((tasks.size - taskPreviewPage * limit).coerceAtLeast(0), limit)
             val available = (resources.displayMetrics.heightPixels - lp.y - dp(48)).coerceAtLeast(dp(100))
+            if (!prefs.getBoolean("taskPreviewAutoSize", true)) {
+                return customSizePx("tasks", "ExpandedHeight", dp(160), dp(100), available)
+            }
+            val desired = dp(82 + count * 36)
             val screenFitHeight = desired.coerceAtMost(available)
-            return customSizePx("tasks", "ExpandedHeight", screenFitHeight, screenFitHeight, available)
+            return screenFitHeight
         }
         val key = when {
             callActive -> "expH_notif"
@@ -4795,31 +5350,49 @@ class CapsuleService : NotificationListenerService() {
         if (!::title.isInitialized || !::subtitle.isInitialized) return maximumHeight
         val iconScale = prefs.getInt("sectionIconScale_notifications", 100).coerceIn(70, 160) / 100f
         val iconHeight = (dp(40) * iconScale).toInt().coerceIn(dp(24), dp(80))
-        val textWidth = (expandedTargetWidth() - iconHeight - dp(28)).coerceAtLeast(dp(72))
-        val titleHeight = notificationTextHeight(title, textWidth, 1)
-        val bodyLineHeight = notificationTextHeight(subtitle, textWidth, 1).coerceAtLeast(dp(12))
-        val hasActionRow = notifLevel >= 2 && notifActions.isNotEmpty()
+        val hasActionColumn = notifLevel >= 2 && notifActions.isNotEmpty()
+        val actionColumnWidth = if (hasActionColumn) notificationActionColumnWidthPx() else 0
+        val actionColumnGap = if (hasActionColumn) dp(8) else 0
+        val actionTrailingInset = if (hasActionColumn) notificationActionTrailingInsetPx() else 0
+        val textWidth = (expandedTargetWidth() - iconHeight - dp(28) - actionColumnGap - actionColumnWidth - actionTrailingInset)
+            .coerceAtLeast(dp(56))
+        title.isSingleLine = false
+        subtitle.isSingleLine = false
+        val titleLayout = notificationTextLayout(title, textWidth)
+        val bodyLayout = notificationTextLayout(subtitle, textWidth)
+        val titleLineHeight = titleLayout?.takeIf { it.lineCount > 0 }?.getLineBottom(0)?.coerceAtLeast(dp(12)) ?: dp(18)
+        val bodyLineHeight = bodyLayout?.takeIf { it.lineCount > 0 }?.getLineBottom(0)?.coerceAtLeast(dp(12)) ?: dp(16)
         val hasReplyRow = notifLevel >= 2 && replyAction != null && prefs.getBoolean("replyChips", true)
-        val actionHeight = (if (hasActionRow) dp(prefs.getInt("notifActionSize", 48).coerceIn(44, 60)) else 0) +
-            (if (hasReplyRow) dp(prefs.getInt("quickReplySize", 48).coerceIn(44, 60)) else 0)
-        val actionGap = if (hasActionRow && hasReplyRow) dp(4) else if (hasActionRow || hasReplyRow) dp(6) else 0
+        val actionButtonHeight = dp(prefs.getInt("notifActionSize", 48).coerceIn(44, 60))
+        val actionColumnHeight = if (hasActionColumn) {
+            notifActions.take(actionBtns.size).size * actionButtonHeight +
+                (notifActions.take(actionBtns.size).size - 1).coerceAtLeast(0) * dp(4)
+        } else 0
+        val replyHeight = if (hasReplyRow) dp(prefs.getInt("quickReplySize", 48).coerceIn(44, 60)) else 0
+        val replyGap = if (hasReplyRow) dp(4) else 0
         val breathingRoom = dp(16)
-        val headerBase = maxOf(iconHeight, titleHeight)
-        val safeMinimum = headerBase + bodyLineHeight + actionHeight + actionGap + breathingRoom
-        val bodyBudget = (maximumHeight - headerBase - actionHeight - actionGap - breathingRoom)
-            .coerceAtLeast(bodyLineHeight)
-        val bodyLines = (bodyBudget / bodyLineHeight).coerceIn(1, 3)
+        val minimumTextHeight = titleLineHeight + bodyLineHeight
+        val rowBudget = (maximumHeight - replyHeight - replyGap - breathingRoom)
+            .coerceAtLeast(maxOf(iconHeight, actionColumnHeight, minimumTextHeight))
+        val titleBudget = (rowBudget - bodyLineHeight).coerceAtLeast(titleLineHeight)
+        val titleLines = linesFitting(titleLayout, titleBudget).coerceAtLeast(1)
+        title.maxLines = titleLines
+        title.ellipsize = if (titleLayout != null && titleLines < titleLayout.lineCount) TextUtils.TruncateAt.END else null
+        val titleHeight = notificationLayoutHeight(titleLayout, titleLines)
+        val bodyBudget = (rowBudget - titleHeight).coerceAtLeast(bodyLineHeight)
+        val bodyLines = linesFitting(bodyLayout, bodyBudget).coerceAtLeast(1)
         subtitle.maxLines = bodyLines
         subtitle.ellipsize = TextUtils.TruncateAt.END
-        val bodyHeight = notificationTextHeight(subtitle, textWidth, bodyLines)
-        val contentHeight = maxOf(iconHeight, titleHeight + bodyHeight) +
-            actionHeight + actionGap + breathingRoom
+        val bodyHeight = notificationLayoutHeight(bodyLayout, bodyLines)
+        val contentHeight = maxOf(iconHeight, titleHeight + bodyHeight, actionColumnHeight) +
+            replyHeight + replyGap + breathingRoom
+        val safeMinimum = maxOf(iconHeight, actionColumnHeight, minimumTextHeight) + replyHeight + replyGap + breathingRoom
         return maxOf(safeMinimum, contentHeight).coerceAtMost(maxOf(safeMinimum, maximumHeight))
     }
 
-    private fun notificationTextHeight(view: TextView, width: Int, maxLines: Int): Int {
-        val text = view.text ?: return 0
-        if (text.isEmpty()) return 0
+    private fun notificationTextLayout(view: TextView, width: Int): StaticLayout? {
+        val text = view.text ?: return null
+        if (text.isEmpty()) return null
         return runCatching {
             StaticLayout.Builder.obtain(text, 0, text.length, view.paint, width.coerceAtLeast(1))
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -4827,10 +5400,21 @@ class CapsuleService : NotificationListenerService() {
                 .setLineSpacing(view.lineSpacingExtra, view.lineSpacingMultiplier)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .setEllipsizedWidth(width.coerceAtLeast(1))
-                .setMaxLines(maxLines.coerceAtLeast(1))
+                .setMaxLines(40)
                 .build()
-                .height
-        }.getOrElse { dp(18) * maxLines.coerceAtLeast(1) }
+        }.getOrNull()
+    }
+
+    private fun linesFitting(layout: StaticLayout?, height: Int): Int {
+        if (layout == null) return 0
+        var count = 0
+        while (count < layout.lineCount && layout.getLineBottom(count) <= height) count++
+        return count
+    }
+
+    private fun notificationLayoutHeight(layout: StaticLayout?, lines: Int): Int {
+        if (layout == null || layout.lineCount == 0) return 0
+        return layout.getLineBottom((lines.coerceIn(1, layout.lineCount)) - 1)
     }
 
     // ---------- shared spring motion system ----------
@@ -4978,6 +5562,27 @@ class CapsuleService : NotificationListenerService() {
             val dt = if (springLast == 0L) 1f / 60f
             else ((frameTimeNanos - springLast) / 1_000_000_000f).coerceIn(0f, 0.05f)
             springLast = frameTimeNanos
+            if (prefs.getBoolean("autoReduceMotionOnLag", true)) {
+                if (dt >= slowFrameThresholdSeconds) {
+                    slowFrameStreak++
+                    stableFrameStreak = 0
+                } else {
+                    slowFrameStreak = 0
+                    stableFrameStreak++
+                }
+                if (slowFrameStreak >= 8 && !autoReducedMotion) {
+                    autoReducedMotion = true
+                    diag("sustained slow frames detected; temporarily reducing pill motion")
+                    handler.removeCallbacks(restoreMotionAfterLag)
+                    handler.postDelayed(restoreMotionAfterLag, 15_000L)
+                } else if (autoReducedMotion && stableFrameStreak >= 90) {
+                    handler.removeCallbacks(restoreMotionAfterLag)
+                    restoreMotionAfterLag.run()
+                }
+            } else if (autoReducedMotion) {
+                handler.removeCallbacks(restoreMotionAfterLag)
+                restoreMotionAfterLag.run()
+            }
             val speed = prefs.getString("springSpeed", "medium") ?: "medium"
             val profile = CapsuleMotionProfile.from(speed, pillAnimationStyle(), expanded)
             if (sizeMotionActive) {
@@ -5251,13 +5856,41 @@ class CapsuleService : NotificationListenerService() {
     /** Expanded media gets a real wide-card width; keep companion/badge space outside its surface. */
     private fun expandedTargetWidth(): Int {
         val screenMax = (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(200))
+        if (widgetActive()) {
+            val screenWidthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+            val widthPercent = prefs.getInt("imageWidthPercent", 90).coerceIn(40, 100)
+            return dp((screenWidthDp * widthPercent / 100).coerceIn(200, (screenWidthDp - 12).coerceAtLeast(200)))
+                .coerceAtMost(screenMax)
+        }
         val section = activePillSizingSection()
         val mediaActive = section == "media" && controller != null && showMusic()
         val configured = if (mediaActive) dp(prefs.getInt("mediaExpandedW", 380)) else expW
         val collapsedWidth = collapsedReferenceWidth(section, screenMax)
         val minUseful = maxOf(dp(180), collapsedWidth + dp(16)).coerceAtMost(screenMax)
         val fallback = configured.coerceAtMost(screenMax).coerceAtLeast(minOf(minUseful, screenMax))
-        return customSizePx(section, "ExpandedWidth", fallback, minUseful, screenMax)
+        val manuallyConfigured = customSizePx(section, "ExpandedWidth", fallback, minUseful, screenMax)
+        if (section != "tasks" || !idleTasksPreviewVisible() || !prefs.getBoolean("taskPreviewAutoSize", true)) {
+            return manuallyConfigured
+        }
+        val filter = prefs.getString("taskPreviewList", CapsuleTaskStore.ALL_LISTS) ?: CapsuleTaskStore.ALL_LISTS
+        val tasks = CapsuleTaskStore.filtered(prefs, filter)
+        val limit = prefs.getInt("taskPreviewLimit", 3).coerceIn(1, 8)
+        val pageCount = ((tasks.size + limit - 1) / limit).coerceAtLeast(1)
+        taskPreviewPage = taskPreviewPage.coerceIn(0, pageCount - 1)
+        val visible = tasks.drop(taskPreviewPage * limit).take(limit)
+        val textSize = 12f * (prefs.getInt("sectionTextScale_tasks", 100).coerceIn(80, 160) / 100f)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.textSize = textSize * resources.displayMetrics.scaledDensity
+        }
+        val widestTask = visible.maxOfOrNull { task ->
+            val due = task.dueAtMillis?.let {
+                " · " + java.text.DateFormat.getDateTimeInstance(
+                    java.text.DateFormat.SHORT, java.text.DateFormat.SHORT
+                ).format(java.util.Date(it))
+            }.orEmpty()
+            textPaint.measureText(task.title + due).toInt()
+        } ?: textPaint.measureText("Add a task from the full Task Manager.").toInt()
+        return (widestTask + dp(148)).coerceIn(minUseful, screenMax)
     }
 
     /** The row must stop reserving the collapsed companion-bubble slot after the main pill opens. */
@@ -5265,8 +5898,9 @@ class CapsuleService : NotificationListenerService() {
         val row = pill ?: return
         val params = row.layoutParams as? FrameLayout.LayoutParams ?: return
         val pad = touchPad()
-        val corner = prefs.getString("notificationBadgeCorner", "top_end")
-        val sideBadgeSpace = if (corner == "right_side") dp(56) else 0
+        val configuredCorner = prefs.getString("notificationBadgeCorner", "top_end") ?: "top_end"
+        val corner = resolvedBadgeCorner
+        val sideBadgeSpace = if (configuredCorner == "right_side") dp(notificationMainBadgeWidthDp() + 8) else 0
         val bubbleSpace = if (!expanded) activityBubbleSlot() else 0
         val notificationSpace = if (!expanded) notificationBubbleSlot() else 0
         val desired = intArrayOf(pad + notificationSpace, pad, pad + sideBadgeSpace + bubbleSpace, pad)
@@ -6980,7 +7614,7 @@ class CapsuleService : NotificationListenerService() {
     }
 
     /** Resolves the current Capsule event and renders its compact or expanded content. */
-    private fun applyVisibility() {
+    private fun applyVisibility(captureContentChanges: Boolean = true) {
         if (pill == null) return
         applyNotificationControlAppearance()
         root?.visibility = View.VISIBLE
@@ -7022,7 +7656,7 @@ class CapsuleService : NotificationListenerService() {
         var contentChanged = false
         if (qsOn != lastQs || inner != lastInner || mapsWide != lastMapsWide ||
             chargeCompact != lastChargeMini || notificationCompact != lastNotificationMini) {
-            snapshotOld()
+            if (captureContentChanges) snapshotOld()
             lastQs = qsOn
             lastInner = inner
             lastMapsWide = mapsWide
@@ -7134,11 +7768,19 @@ class CapsuleService : NotificationListenerService() {
         val textScale = (prefs.getInt("textScale", 100) / 100f) * sectionTextScale
         title.textSize = (if (callOn) 18f else if (musicOn) 16f else if (notificationMini) 13f else 14f) * textScale
         subtitle.textSize = (if (callOn || musicOn) 13f else if (notificationMini) 11f else 12f) * textScale
-        title.maxLines = if (miniMusic) 1 else 2
+        title.isSingleLine = miniMusic || notificationMini || !notifOn
+        title.maxLines = when {
+            miniMusic || notificationMini -> 1
+            notifOn -> title.maxLines.coerceIn(1, 40)
+            else -> 1
+        }
         title.ellipsize = TextUtils.TruncateAt.END
-        if (notificationMini || miniMusic) subtitle.maxLines = 1
-        else if (notifOn) subtitle.maxLines = subtitle.maxLines.coerceIn(1, 3)
-        else subtitle.maxLines = Int.MAX_VALUE
+        subtitle.isSingleLine = notificationMini || miniMusic
+        subtitle.maxLines = when {
+            notificationMini || miniMusic -> 1
+            notifOn -> subtitle.maxLines.coerceIn(1, 40)
+            else -> Int.MAX_VALUE
+        }
         subtitle.ellipsize = if (notificationMini || miniMusic || notifOn) TextUtils.TruncateAt.END else null
         if (callOn || musicOn || notificationMini) {
             title.setTextColor(pillStyle().primary)
@@ -7262,9 +7904,9 @@ class CapsuleService : NotificationListenerService() {
 
         chips.forEach { it.visibility = vis(replyOn) }
         quickReplyButtonsScroll.visibility = vis(replyOn)
-        notificationActionsScroll.visibility = vis(actionOn)
+        notificationActionsRow.visibility = vis(actionOn)
         notificationNavigationScroll.visibility = vis(queueNavOn)
-        replyRow.visibility = vis(replyOn || actionOn || queueNavOn)
+        replyRow.visibility = vis(replyOn || queueNavOn)
         actionBtns.forEachIndexed { i, b ->
             b.text = notifActions.getOrNull(i)?.title?.toString() ?: ""
             b.visibility = vis(actionOn && i < notifActions.size)
@@ -7281,6 +7923,15 @@ class CapsuleService : NotificationListenerService() {
         callAnswerLabel.setTextColor(pillStyle().secondary)
         callDeclineGroup.visibility = vis(callOn && !lockPrivate && callHangup != null)
         callAnswerGroup.visibility = vis(callOn && !lockPrivate && callAnswer != null && callState == 1)
+        renderedActivityOwnerId = when {
+            callActive -> "calls"
+            swOn -> "stopwatch"
+            notifOn -> if (winner == "live") "live" else "notifications"
+            musicOn || miniMusic -> "media"
+            navOn || mapsMini -> "navigation"
+            chargeOn || chargeMini -> "charging"
+            else -> winner
+        }
         refreshNotificationBadge()
         if (contentChanged) staggerIn()
         root?.post { avoidNotificationBadgeOverlap() }
@@ -7306,9 +7957,18 @@ class CapsuleService : NotificationListenerService() {
 
     private fun runNotifAction(i: Int) {
         val a = notifActions.getOrNull(i) ?: return
-        runCatching { a.actionIntent.send() }
-        handler.removeCallbacks(collapse)
-        collapse.run()
+        try {
+            a.actionIntent.send()
+            diag("notification action sent: ${a.title}")
+            handler.removeCallbacks(collapse)
+            collapse.run()
+        } catch (error: PendingIntent.CanceledException) {
+            diag("notification action unavailable: ${error.javaClass.simpleName}")
+            android.widget.Toast.makeText(this, "This notification action is no longer available", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (error: RuntimeException) {
+            diag("notification action failed: ${error.javaClass.simpleName}")
+            android.widget.Toast.makeText(this, "Could not run this notification action", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     // A call ends when the phone no longer shows any call notification
@@ -7638,6 +8298,7 @@ class CapsuleService : NotificationListenerService() {
     // Reads what Maps' navigation notification shows: its texts, and the turn arrow picture.
     // Returns true when navigation details were found.
     private fun reconcileMapsNavigationFromActiveNotifications(reason: String) {
+        if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return
         if (root == null || !prefs.getBoolean("mapsInfo", true)) return
         val active = runCatching { activeNotifications?.toList() }.getOrNull() ?: run {
             diag("Maps recovery scan unavailable ($reason)")
@@ -7801,6 +8462,31 @@ class CapsuleService : NotificationListenerService() {
     private fun appIcon(pkg: String) =
         runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
 
+    private fun renderNotificationIconStack(stack: FrameLayout, iconDp: Int) {
+        stack.removeAllViews()
+        val packages = notificationQueue.values.toList().asReversed().take(3).map { it.pkg }
+        packages.forEachIndexed { index, pkg ->
+            val icon = ImageView(uiCtx).apply {
+                setImageDrawable(appIcon(pkg))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(pillStyle().accent)
+                    setStroke(dp(1), pillStyle().outline)
+                }
+                elevation = dp(2 + index).toFloat()
+            }
+            stack.addView(icon, FrameLayout.LayoutParams(dp(iconDp), dp(iconDp), Gravity.CENTER_VERTICAL or Gravity.LEFT).apply {
+                leftMargin = dp(index * (iconDp * 0.58f).toInt())
+            })
+        }
+        stack.contentDescription = if (packages.isEmpty()) "No notification apps" else
+            "Notifications from ${packages.joinToString { appLabel(it) }}"
+        stack.requestLayout()
+    }
+
     // ---------- calls ----------
 
     private fun showCall(sbn: StatusBarNotification) {
@@ -7855,6 +8541,7 @@ class CapsuleService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
+            if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return
             handlePosted(sbn)
         } catch (t: Throwable) {
             diag("notification error: ${t.javaClass.simpleName}: ${t.message}")
@@ -7862,13 +8549,67 @@ class CapsuleService : NotificationListenerService() {
     }
 
     private fun handlePosted(sbn: StatusBarNotification) {
-        if (root == null) {
-            diag("notif from ${sbn.packageName} ignored: overlay not running")
+        if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return
+        if (sbn.packageName == packageName) return
+        val hiddenFromPill = sbn.packageName in blockedApps()
+        val n = sbn.notification
+        val isMaps = sbn.packageName == CapsulePrefs.MAPS_PKG
+        val mapsOwnsNavigation = isMaps &&
+            (sbn.isOngoing || n.category == Notification.CATEGORY_NAVIGATION)
+        val specialNotification = mapsOwnsNavigation || n.category == Notification.CATEGORY_CALL ||
+            n.category == Notification.CATEGORY_TRANSPORT ||
+            (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val titleForHistory = n.extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+            ?.takeIf { it.isNotBlank() }
+            ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                ?.takeIf { it.isNotBlank() }
+            ?: n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val autoArchive = !specialNotification && sbn.isClearable &&
+            NotificationArchiveSettings.isEnabled(this, sbn.packageName)
+        val saveToManagerHistory = !hiddenFromPill && (
+            if (autoArchive) prefs.getBoolean("autoArchiveAlsoHistory", false)
+            else prefs.getBoolean("historyOn", false)
+        )
+        val saveToPanelArchive = autoArchive && prefs.getBoolean("panelArchiveEnabled", false) &&
+            PrivacyDisclosures.accepted(this, PrivacyDisclosures.PANEL_ARCHIVE_ACCEPTED)
+        if (saveToPanelArchive && titleForHistory.isNotBlank()) {
+            val bodyForArchive = listOf(
+                n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+                n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+                n.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
+                n.extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()
+            ).filterNotNull().map(String::trim).filter(String::isNotBlank).distinct().joinToString("\n")
+            val archiveTitle = titleForHistory.ifBlank {
+                runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }
+                    .getOrDefault("Notification")
+            }
+            runCatching {
+                PanelArchiveStore.record(this, sbn.key, sbn.packageName, archiveTitle, bodyForArchive, sbn.postTime)
+                PanelArchiveStore.prune(this, prefs.getInt("historyRetentionDays", 0))
+                PanelArchiveSummary.refresh(this)
+            }.onFailure { diag("panel archive save failed: ${it.javaClass.simpleName}") }
+        }
+        if (!specialNotification && !sbn.isOngoing && titleForHistory.isNotBlank() && saveToManagerHistory) {
+            recordHistory(sbn, titleForHistory)
+        }
+        if (autoArchive) {
+            // Save the notification first, then remove only this clearable item from the shade.
+            runCatching {
+                cancelNotification(sbn.key)
+                if (saveToManagerHistory) {
+                    NotificationHistoryStore.markRemoved(
+                        getSharedPreferences(NotificationHistoryStore.PREFS_NAME, MODE_PRIVATE), sbn.key
+                    )
+                }
+            }
             return
         }
-        if (sbn.packageName == packageName) return
-        if (sbn.packageName in blockedApps()) return
-        val n = sbn.notification
+        if (hiddenFromPill) return
+        if (root == null) {
+            diag("notification recorded without overlay from ${sbn.packageName}")
+            return
+        }
         boostViz()
 
         // Incoming and ongoing calls use a live call surface. Missed calls are ordinary
@@ -7879,7 +8620,6 @@ class CapsuleService : NotificationListenerService() {
             return
         }
 
-        val isMaps = sbn.packageName == CapsulePrefs.MAPS_PKG
         if (isMaps) {
             mapsKeys.add(sbn.key)
             // Maps' navigation notification: with navigation info on, it feeds the pill and is not shown as a notification
@@ -7960,7 +8700,6 @@ class CapsuleService : NotificationListenerService() {
             if (!newTurn && !debugMaps) return
         }
 
-        if (prefs.getBoolean("historyOn", false)) recordHistory(sbn.packageName, t.toString(), body.toString())
         val reply = n.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() }
 
         val others = n.actions?.filter { it.remoteInputs.isNullOrEmpty() }?.take(2) ?: emptyList()
@@ -8019,7 +8758,12 @@ class CapsuleService : NotificationListenerService() {
                 applyVisibility()
                 return@uiPost
             }
-            if (!prefs.getBoolean("notifAutoExpand", true)) return@uiPost   // kept for a tap on the pill
+            if (!prefs.getBoolean("notifAutoExpand", true)) {
+                // The notification is queued but intentionally not opened. Refresh the
+                // compact owner now so its preview/icon reflects the latest queue item.
+                applyVisibility()
+                return@uiPost
+            }
             val actionsAvailable = p.actions.isNotEmpty() ||
                 (p.reply != null && prefs.getBoolean("replyChips", true))
             presentNotif(p, if (actionsAvailable) 2 else 1)
@@ -8030,6 +8774,7 @@ class CapsuleService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         try {
+            if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return
             handleRemoved(sbn, null)
         } catch (t: Throwable) {
             diag("notification removal error: ${t.javaClass.simpleName}: ${t.message}")
@@ -8042,6 +8787,7 @@ class CapsuleService : NotificationListenerService() {
         reason: Int
     ) {
         try {
+            if (!PrivacyDisclosures.accepted(this, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) return
             handleRemoved(sbn, reason)
         } catch (t: Throwable) {
             diag("notification removal error: ${t.javaClass.simpleName}: ${t.message}")
@@ -8049,6 +8795,9 @@ class CapsuleService : NotificationListenerService() {
     }
 
     private fun handleRemoved(sbn: StatusBarNotification, reason: Int?) {
+        NotificationHistoryStore.markRemoved(
+            getSharedPreferences(NotificationHistoryStore.PREFS_NAME, MODE_PRIVATE), sbn.key
+        )
         if (sbn.packageName == CapsulePrefs.MAPS_PKG) {
             mapsKeys.remove(sbn.key)
             if (mapsNavKeys.remove(sbn.key) && mapsNavKeys.isEmpty()) {

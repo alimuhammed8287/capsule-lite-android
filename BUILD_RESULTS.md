@@ -158,3 +158,125 @@ Date: 2026-11-03 IST · source commit `28bb837` plus uncommitted workspace chang
 ### Remaining device validation
 
 ADB listed no connected devices. The Redmi-reported notification swipe opening charging is not yet verified resolved. Install over v1.4.25 and check notification+charging first, then all three pills with media/Maps, notification replacement/removal mid-drag, and gestures during companion motion. If it still fails, the new gesture-origin/selected-activity diagnostics distinguish input routing from later state replacement.
+
+## Latest result — Dynamic Island Project v1.4.27 / code 75
+
+Date: 2026-12-12 IST · local debug build from the current working tree
+
+### Included since v1.4.26
+
+- Adds independent custom solid background colors for the main, notification, and charging pills; custom colors take effect when blur is disabled. Adds a control to remove the blur tint, and sets both pill blur radius sliders to 0–100.
+- Improves notification-listener recovery with bounded rebind retries while notification access remains enabled. The diagnostics page refreshes after a reconnect request.
+- Changes custom image height to a percentage slider from 10–80% of screen height. The image now yields expanded content to any active activity; Maps navigation reclaims the pill even if the image widget had been manually opened.
+- Adds optional overlapping notification app-icon stacks in the left notification pill and main pill.
+- Adds automatic reduced motion after sustained slow frames, with the threshold based on display refresh rate.
+- Adds hysteresis to notification badge collision avoidance to prevent position changes from minor layout updates.
+- Keeps the pill anchored within the upper status-bar/cutout region. Android application overlays remain below protected status-bar windows; this build cannot promote the pill above that OS layer.
+
+### Validation and artifact
+
+- `:app:assembleDebug` passed with Gradle 8.13, compileSdk 36, targetSdk 34, and minSdk 24 (3m 35s).
+- `aapt` confirmed package `com.example.capsulelite`, versionCode 75, versionName 1.4.27.
+- `zipalign -c -p 4`: PASS. `apksigner verify`: PASS; debug signing certificate matches earlier builds (SHA-256 `6997b66c32b8e2571c17e61c5940570cf6094e4177feef2e9a28dab4106be905`).
+- APK size: 6,327,954 bytes. SHA-256: `1568D3B98944581B68FCDDB6B83D12AAFF5B204E863DAC4515E4C9A155F8C492`.
+- SDK XML v4 compatibility notice and existing Kotlin deprecation/unused-variable warnings did not block the build. Unit tests and CI were not run. No physical device test was performed.
+- APK: `artifacts/Dynamic Island Project-v1.4.27-code75-debug-20261212.apk`.
+
+### Remaining device validation
+
+Install over v1.4.26 on the Redmi Note 12 5G. Check Maps turning while the custom image widget is enabled, listener recovery after disconnect, badge stability, both icon-stack settings, blur/custom colors, the image height range, and automatic reduced motion. Confirm the pill’s placement around the status bar; Android still draws protected system status-bar windows above the app overlay.
+
+## Latest result — Dynamic Island Project v1.4.28 / code 76
+
+Date: 2026-12-12 IST · local debug build
+
+### Included changes
+
+- Lets the configured long-press or swipe-up/left/right image gesture open the chosen image over the current main-pill activity. The underlying activity stays active and returns when the image closes; automatic image display remains idle-only.
+- Adds a custom-image width slider and increases decode resolution for sharper large images.
+- Shows notification icon stacks only when there are multiple notifications, sizes the pill to the visible stack, and adds an icon-size slider.
+- Records notification-action send failures and keeps the expanded panel open with feedback if the PendingIntent is no longer available.
+- Uses an accessibility overlay for the pill when Capsule’s accessibility service is connected, with application-overlay fallback when it is not.
+
+### Validation and artifact
+
+- `:app:assembleDebug --offline` passed with Gradle 8.13, compileSdk 36, targetSdk 34, and minSdk 24 (2m 8s).
+- AAPT confirmed package `com.example.capsulelite`, versionCode 76, versionName 1.4.28.
+- `zipalign -c -p 4`: PASS. `apksigner verify`: PASS; debug certificate SHA-256 `6997b66c32b8e2571c17e61c5940570cf6094e4177feef2e9a28dab4106be905`.
+- APK size: 6,330,758 bytes. SHA-256: `69258715541630B81DD751744B7E544A72DE87F244EEF6C16013A73123B61B0F`.
+- Existing Kotlin deprecation/unused-variable warnings and SDK XML v4 compatibility warning were non-blocking. Unit tests and CI were not run. ADB reported no connected device; no installation or physical-device test was performed.
+- APK: `artifacts/Dynamic Island Project-v1.4.28-code76-debug-20261212.apk`.
+
+### Device validation still needed
+
+On the Redmi Note 12 5G, test each assigned image gesture with media, Maps, charging, and notifications active; check notification stack behavior as the count changes from one to multiple and back; tap notification actions; and confirm the pill overlays the status bar while the accessibility service is connected. Verify fallback behavior with that service disconnected.
+
+## Source correction after v1.4.28 — included in v1.4.29 / code 77
+
+Ali reported continuous pill blinking and that active notification/charging content would not expand. ADB showed no connected device, and the available diagnostic files predate this build, so the device-side cause is not confirmed. Source review found that the new accessibility-overlay path rebuilt the whole pill window on accessibility-service connect/disconnect. I removed that layer switch and lifecycle-triggered rebuild path, restoring the stable application-overlay window type. This also restores Android's limitation that the status bar may draw above a normal app overlay.
+
+### v1.4.29 / code 77 build result
+
+- Carries forward v1.4.28 image gestures, custom image width and quality changes, dynamic notification stacks and icon-size control, and notification-action failure feedback.
+- Removes the accessibility-overlay window switch and accessibility lifecycle callbacks that rebuilt the entire pill window.
+- `:app:assembleDebug --offline` passed with Gradle 8.13, compileSdk 36, targetSdk 34, and minSdk 24 (44 seconds).
+- AAPT confirmed package `com.example.capsulelite`, versionCode 77, versionName 1.4.29. `zipalign -c -p 4` and `apksigner verify` passed; signing certificate SHA-256 `6997b66c32b8e2571c17e61c5940570cf6094e4177feef2e9a28dab4106be905`.
+- APK size: 6,329,546 bytes. SHA-256: `3D37803865A0646228BD791E064605F596A13EC939EAA2D671A4382A9597D30A`.
+- Kotlin deprecation/unused-variable warnings were non-blocking. Unit tests and CI were not run. ADB found no connected device, so no install or physical-device verification was performed.
+- APK: `artifacts/Dynamic Island Project-v1.4.29-code77-debug-20261212.apk`.
+
+Install over v1.4.28 on the Redmi Note 12 5G. Check first whether the pill stays stable and opens notification/charging content, then test notification+charging, media+Maps, and image gestures. The status bar may again draw above the standard app overlay.
+
+## v1.4.30 / code 78 build result
+
+- Adds a reusable HSV color picker with preview and hex entry for main, notification, charging, and pinned-panel backgrounds. The pinned panel keeps its separate opacity setting; pill backgrounds remain opaque.
+- Expanded notifications wrap title and body across rows up to the configured height limit. Notification-provided actions appear in a right-side vertical column and use the existing height/minimum-width settings; quick replies remain below with independent styling and sizing.
+- `:app:assembleDebug --offline` succeeded with Gradle 8.13/JDK 17, compileSdk 36, targetSdk 34, and minSdk 24 (37 seconds). An initial compile found three errors in the new picker code; those were corrected before the successful build.
+- AAPT confirmed `com.example.capsulelite`, versionCode 78, versionName 1.4.30, compileSdk 36, targetSdk 34, and minSdk 24. `zipalign -c -p 4` and `apksigner verify` passed. Debug signing certificate SHA-256 matches prior builds: `6997b66c32b8e2571c17e61c5940570cf6094e4177feef2e9a28dab4106be905`.
+- APK size: 6,335,474 bytes. SHA-256: `54E0E4095B35F4A44BD90F898180905797B7EC9B0B18B6A9B0A0C9021159CF4D`.
+- Compiled DEX contains the color-picker, expanded-notification layout, and right-side action-column markers. Kotlin deprecation/unused-variable warnings were non-blocking. Unit tests and CI were not run. ADB found no connected device, so installation and Redmi Note 12 5G verification remain pending.
+- APKs: `artifacts/Dynamic Island Project-v1.4.30-code78-debug-20261213.apk` and `C:/Users/sadda/OneDrive/Documents/ChatGPT/Dynamic Pill Project/Dynamic Island Project-v1.4.30-code78-debug-20261213.apk`.
+
+## v1.4.31 / code 79 build result
+
+- Custom image widget now fits the full image within its available bounds instead of cropping it.
+- Notification-listener recovery no longer issues a second periodic rebind while connected; accessibility reconnects only request listener recovery when the listener is enabled and disconnected. Listener disconnect callback retries remain in place.
+- Continuity transitions now carry the Maps direction arrow between the compact indicator and expanded route card when the direction-card layout is selected. Media artwork stays hidden behind its moving snapshot for the full transition to avoid the doubled-image flash at the endpoint.
+- Cross-scenario source check: Maps transition is gated to the Maps activity owner and direction-card layout, media transition remains gated to media ownership, and interrupted Maps flights reuse their current image bounds. No Rapido support was added.
+- `:app:assembleDebug --offline` succeeded with Gradle 8.13/JDK 17, compileSdk 36, targetSdk 34, minSdk 24 (30 seconds). A first compile caught a nullable-bounds type error in the new Maps transition; corrected before the final successful build.
+- AAPT confirmed `com.example.capsulelite`, versionCode 79, versionName 1.4.31, compileSdk 36. `zipalign -c -p 4` and `apksigner verify` passed; signer SHA-256 `6997b66c32b8e2571c17e61c5940570cf6094e4177feef2e9a28dab4106be905`.
+- APK size: 6,338,590 bytes. SHA-256: `866BAA89A4633EF1DB8CC64D49DA5398327D1CB105783AD76FFE9128D8D99C84`.
+- Existing Kotlin deprecation/unused-variable warnings were non-blocking. Unit tests and CI were not run. ADB is unavailable in this workspace, so no install or Redmi Note 12 5G test was performed. Notification listener recovery still depends on Android allowing the listener to rebind; verify it on device and capture diagnostics if it disconnects again.
+- APKs: `artifacts/Dynamic Island Project-v1.4.31-code79-debug-20261213.apk` and `C:/Users/sadda/OneDrive/Documents/ChatGPT/Dynamic Pill Project/Dynamic Island Project-v1.4.31-code79-debug-20261213.apk`.
+
+## v1.4.32 / code 80 build result
+
+- Prevents the charging ring flight from appearing during notification or other activity collapses; transition snapshots remain directional and are not overwritten during layout updates. Non-auto-expanding notifications refresh the compact preview.
+- Expanded notification taps now open the notification PendingIntent, falling back to the sender app when the intent is unavailable. A failed launch leaves the queued notification visible.
+- Adds optional on-device notification history (up to 100 entries), including complete captured title/body, timestamps, active/cleared state, grouping by app, per-entry removal, clear-all, and sender-app launch on tap. Exact deep-link restoration is unavailable after Android removes the original PendingIntent.
+- Adds expanded task-preview auto-fit for width/height and Smart/Manual ordering with up/down reorder controls.
+- `:app:assembleDebug --offline` succeeded with Gradle 8.13/JDK 17, compileSdk 36, targetSdk 34, minSdk 24 (6m 13s). The first compile attempt found receiver-scope errors in the toast and history text colors; these were corrected before the successful build.
+- `aapt` confirmed `com.example.capsulelite`, versionCode 80, versionName 1.4.32, compileSdk 36, targetSdk 34, minSdk 24. `zipalign -c -p 4` passed; `apksigner verify` passed with v2 signature. Debug signing certificate SHA-256: `6997b66c32b8e2571c17e61c5940570cf6094e4177feef2e9a28dab4106be905`.
+- `python scripts/validate_source.py`: PASS (149 XML files and all static source assertions). APK size: 6,356,786 bytes. SHA-256: `1E86E5E7916CC4EC83B5E73FC22F67C86FC416D0AE9F1405FC0B171E315EB651`.
+- Existing Kotlin deprecation/unused-variable warnings were non-blocking. Unit tests and CI were not run. No ADB device was available, so installation and Redmi Note 12 5G behavior remain unverified.
+- APKs: `artifacts/Dynamic Island Project-v1.4.32-code80-debug-20261213.apk` and `C:/Users/sadda/OneDrive/Documents/ChatGPT/Dynamic Pill Project/Dynamic Island Project-v1.4.32-code80-debug-20261213.apk`.
+
+## v1.4.34 / code 82 build result — Play-readiness candidate
+
+- Adds a dedicated Notification Manager settings activity, separate from its inbox: history controls, app grouping and content visibility, retention, independent Android-panel auto-archive and Capsule-history saving, manager app filters, access recovery, disclosure review/withdrawal, and local history clearing.
+- Adds explicit notification-data and optional Accessibility-service disclosures before their respective processing paths. Selected-app panel auto-archive only dismisses clearable notifications; saving archived entries in Capsule History is a separate opt-in. History is bounded to 500 entries and can be retained indefinitely or pruned by the selected retention period.
+- Carries forward the local notification inbox/history and task-manager work. Registers the settings activity in the manifest.
+- Raises `targetSdk` to 36 and advances to versionName `1.4.34`, versionCode `82`; compileSdk 36, minSdk 24. Google Play currently requires API 36 for new apps and updates (effective 2026-08-31).
+- Static source validation passed (149 XML files and all configured assertions). `:app:assembleDebug` succeeded after correcting one Activity context reference. AAPT confirmed package `com.example.capsulelite`, versionCode 82, versionName 1.4.34, targetSdk 36, and minSdk 24. `zipalign -c -p 4` and `apksigner verify` passed; APK size 6,390,586 bytes; SHA-256 `187AF74ACE51F9758A450DD016AA975A7781B77E97C1973EF80EB4023FDFFDF5`. Kotlin deprecation/unused warnings remain non-blocking. Unit tests and CI were not run. ADB listed no connected device; no installation or physical-device validation was performed.
+- This is a debug-signed APK for device testing, not the release-signed Android App Bundle needed for Play submission. Play Console still needs the app content/Data Safety forms and AccessibilityService declaration/demo video. The app also needs a publicly hosted privacy policy. The `WRITE_SECURE_SETTINGS` ADB-grant recovery path should be reviewed for Play distribution; a successful build does not guarantee policy approval.
+- APK: `artifacts/Dynamic Island Project-v1.4.34-code82-debug.apk`; shared copy: `C:/Users/sadda/OneDrive/Documents/ChatGPT/Dynamic Pill Project/Dynamic Island Project-v1.4.34-code82-debug.apk`.
+
+## v1.4.35 / code 83 build result
+
+- Adds the separate, opt-in Panel Archive for clearable notifications from selected apps, with an on-device queue, app grouping/search through Notification Manager, per-item removal, and independent clearing. The Android notification strip opens the full Panel Archive from the app icons, +N count, or text.
+- The icon strip displays up to three recent app icons with 48 dp targets, plus a count for additional archived alerts. The Task Manager and Notification Manager remain directly available in the app's main list.
+- Panel Archive requires its own disclosure. Notification history, archive data, and archive consent are excluded from Android cloud/device-transfer backup. The archive remains separate from normal Capsule History unless the separate copy-to-history setting is enabled.
+- Gradle 8.13/JDK 17 `:app:assembleDebug` succeeded (3m 37s), compileSdk 36, targetSdk 36, minSdk 24. AAPT confirmed package `com.example.capsulelite`, versionName 1.4.35, versionCode 83. `zipalign -c -p 4` and `apksigner verify` passed. The signing certificate matches v1.4.34/code82.
+- AAPT confirmed the packaged archive layout and backup-exclusion XML resources. Kotlin emitted non-fatal deprecation and unused-value warnings. Unit tests and CI were not run. ADB found no connected device, so install and Redmi Note 12 5G behavior remain unverified.
+- APK size: 6,404,598 bytes. SHA-256: `BD73C378995B564DC1FCB6FB1A0F65CA4151E2655A3937F6A9A8C7EDB6D2A889`.
+- APK: `artifacts/Dynamic Island Project-v1.4.35-code83-debug.apk`; shared copy: `C:/Users/sadda/OneDrive/Documents/ChatGPT/Dynamic Pill Project/Dynamic Island Project-v1.4.35-code83-debug.apk`.

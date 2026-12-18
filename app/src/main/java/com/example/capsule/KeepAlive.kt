@@ -157,8 +157,14 @@ object KeepAlive {
             NotificationListenerService.requestRebind(ComponentName(ctx, CapsuleService::class.java))
             return "enabled but disconnected; reconnect pending"
         }
-        if (!pending && !autoRepairRequested(ctx)) return if (enabled) "enabled, disconnected (automatic repair is off)" else
-            "OFF (automatic repair disabled in settings)"
+        if (!pending && !autoRepairRequested(ctx)) {
+            if (enabled && !listenerConnected) {
+                NotificationListenerService.requestRebind(ComponentName(ctx, CapsuleService::class.java))
+                return "enabled but disconnected; reconnect requested"
+            }
+            return if (enabled) "enabled, disconnected (automatic repair is off)" else
+                "OFF (automatic repair disabled in settings)"
+        }
         if (!canSelfRepair(ctx)) {
             if (pending) prefs.edit().remove(LISTENER_REPAIR_PENDING).commit()
             return if (enabled) "enabled, disconnected (self-repair permission missing)" else
@@ -246,9 +252,8 @@ class KeepAliveReceiver : BroadcastReceiver() {
                 "keep-alive check: listener=$lis (connected=${KeepAlive.listenerConnected}), accessibility=$acc " +
                     "(connected=${KeepAlive.accessibilityConnected})"
             )
-            if (KeepAlive.isListenerEnabled(context)) {
-                NotificationListenerService.requestRebind(ComponentName(context, CapsuleService::class.java))
-            }
+            // ensureListener requests a rebind only when permission is enabled and the
+            // service is actually disconnected. Do not issue a second rebind here.
         }
         val retryDelay = when {
             KeepAlive.repairPending(context) -> 2_000L

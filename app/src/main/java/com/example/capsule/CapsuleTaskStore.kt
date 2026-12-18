@@ -19,7 +19,8 @@ internal data class CapsuleTask(
     val starred: Boolean = false,
     val completed: Boolean = false,
     val subtasks: List<CapsuleSubtask> = emptyList(),
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val sortOrder: Long = createdAtMillis
 )
 
 /** Small local-only task store. It deliberately has no account or network dependency. */
@@ -29,6 +30,7 @@ internal object CapsuleTaskStore {
     const val TODAY = "Today"
     const val UPCOMING = "Upcoming"
     const val STARRED = "Starred"
+    const val TODAY_FOCUS = "Today Focus"
     const val TASKS_KEY = "capsuleTasksJson"
     const val LISTS_KEY = "capsuleTaskListsJson"
 
@@ -61,7 +63,8 @@ internal object CapsuleTaskStore {
                             starred = item.optBoolean("starred"),
                             completed = item.optBoolean("completed"),
                             subtasks = subtasks,
-                            createdAtMillis = item.optLong("createdAtMillis", System.currentTimeMillis())
+                            createdAtMillis = item.optLong("createdAtMillis", System.currentTimeMillis()),
+                            sortOrder = item.optLong("sortOrder", index.toLong())
                         )
                     )
                 }
@@ -86,6 +89,7 @@ internal object CapsuleTaskStore {
                     .put("completed", task.completed)
                     .put("subtasks", subtasks)
                     .put("createdAtMillis", task.createdAtMillis)
+                    .put("sortOrder", task.sortOrder)
             )
         }
         prefs.edit().putString(TASKS_KEY, array.toString()).apply()
@@ -119,6 +123,8 @@ internal object CapsuleTaskStore {
         nowMillis: Long = System.currentTimeMillis()
     ): List<CapsuleTask> {
         val tasks = load(prefs)
+        val focusIds = CapsuleTaskFocusStore.ids(prefs)
+        val customFilter = CapsuleTaskFilters.find(prefs, filter)
         val startOfToday = java.util.Calendar.getInstance().apply {
             timeInMillis = nowMillis
             set(java.util.Calendar.HOUR_OF_DAY, 0)
@@ -130,20 +136,53 @@ internal object CapsuleTaskStore {
         return tasks.asSequence()
             .filter { includeCompleted || !it.completed }
             .filter { task ->
+                if (customFilter != null) return@filter CapsuleTaskFilters.matches(customFilter, task, includeCompleted, nowMillis)
                 when (filter) {
                     TODAY -> task.dueAtMillis?.let { it >= startOfToday && it < endOfToday } == true
                     UPCOMING -> task.dueAtMillis?.let { it >= endOfToday } == true
                     STARRED -> task.starred
+                    TODAY_FOCUS -> task.id in focusIds
                     ALL_LISTS -> true
                     else -> task.listName == filter
                 }
             }
             .sortedWith(
-                compareBy<CapsuleTask> { it.completed }
-                    .thenByDescending { it.starred }
-                    .thenBy { it.dueAtMillis ?: Long.MAX_VALUE }
-                    .thenBy { it.createdAtMillis }
+                if (prefs.getString("taskOrderMode", "smart") == "manual") {
+                    compareBy<CapsuleTask> { it.sortOrder }.thenBy { it.createdAtMillis }
+                } else {
+                    compareBy<CapsuleTask> { it.completed }
+                        .thenByDescending { it.starred }
+                        .thenBy { it.dueAtMillis ?: Long.MAX_VALUE }
+                        .thenBy { it.createdAtMillis }
+                }
             )
             .toList()
+    }
+
+    /** Move one visible task while preserving the relative slots of tasks hidden by the filter. */
+    @Synchronized
+    fun moveVisibleTask(
+        prefs: SharedPreferences,
+        filter: String,
+        taskId: String,
+        offset: Int,
+        includeCompleted: Boolean
+    ): Boolean {
+        val visible = filtered(prefs, filter, includeCompleted).toMutableList()
+        val from = visible.indexOfFirst { it.id == taskId }
+        if (from < 0) return false
+        val to = (from + offset).coerceIn(0, visible.lastIndex)
+        if (to == from) return false
+        val moved = visible.removeAt(from)
+        visible.add(to, moved)
+
+        val visibleIds = visible.mapTo(hashSetOf()) { it.id }
+        val orderIterator = visible.iterator()
+        val allInCurrentOrder = load(prefs).sortedWith(compareBy<CapsuleTask> { it.sortOrder }.thenBy { it.createdAtMillis })
+        val merged = allInCurrentOrder.map { task ->
+            if (task.id in visibleIds) orderIterator.next() else task
+        }
+        save(prefs, merged.mapIndexed { index, task -> task.copy(sortOrder = index.toLong() * 1024L) })
+        return true
     }
 }

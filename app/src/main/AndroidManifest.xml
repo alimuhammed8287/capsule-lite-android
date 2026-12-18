@@ -26,6 +26,8 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Capsule Lite"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:theme="@style/CapsuleMaterialComponentsTheme">
 
         <activity
@@ -75,6 +77,34 @@
             android:name=".HistoryActivity"
             android:exported="false"
             android:label="Notification history" />
+        <activity
+            android:name=".NotificationManagerSettingsActivity"
+            android:exported="false"
+            android:label="Notification Manager settings" />
+        <activity-alias
+            android:name=".NotificationManagerShortcut"
+            android:targetActivity=".HistoryActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_cat_notifications"
+            android:label="Notification Manager">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".TaskManagerShortcut"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_cat_tasks"
+            android:label="Task Manager">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

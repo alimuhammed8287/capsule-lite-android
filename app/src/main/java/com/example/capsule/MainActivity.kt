@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
     private var chargeWidthPreviewSample: View? = null
     private var chargeWidthPreviewValue: TextView? = null
     private var cat: String? = null
+    private var subpage: String? = null
+    private var taskFocusUiRefresh: (() -> Unit)? = null
     private var notificationCornerPreviewBadge: TextView? = null
     private var notificationCornerPreviewPill: View? = null
     private var notificationCornerPreviewLabel: TextView? = null
@@ -188,7 +190,7 @@ class MainActivity : ComponentActivity() {
 
     private fun addSettingsIntro() {
         val title = TextView(this).apply {
-            text = titles[cat] ?: "Settings"
+            text = subpage ?: (titles[cat] ?: "Settings")
             textSize = 30f
             letterSpacing = -0.035f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -197,7 +199,8 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(title)
         col.addView(TextView(this).apply {
-            text = sectionDescriptions[cat] ?: "Adjust the options below to suit your setup."
+            text = if (subpage == null) sectionDescriptions[cat] ?: "Adjust the options below to suit your setup."
+                else settingsGroupDescription(subpage!!)
             textSize = 14f
             setTextColor(secondaryTextColor())
             setLineSpacing(dp(2).toFloat(), 1f)
@@ -207,16 +210,162 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    private fun settingsGroups(section: String): List<Triple<String, String, String?>> = when (section) {
+        "setup" -> listOf(
+            Triple("Service health and recovery", "Connection status and keep-alive recovery", null),
+            Triple("Permissions", "Overlay, notification access, and device permissions", null)
+        )
+        "diagnostics" -> listOf(
+            Triple("Service health", "Current service and permission state", null),
+            Triple("Recent diagnostic events", "Recent local service events", null)
+        )
+        "about" -> listOf(
+            Triple("Installed APK", "Installed version and build details", null),
+            Triple("Release notes", "Recent changes included in Capsule", null)
+        )
+        "apps_tasks" -> listOf(
+            Triple("Pinned apps", "Choose installed apps and arrange shortcuts", "pinned"),
+            Triple("Tasks", "Manage local tasks, daily focus, calendar, and timer", "tasks")
+        )
+        "pill" -> listOf(
+            Triple("Show in the pill", "Choose which activities can appear", null),
+            Triple("Gestures (tap a row to change it)", "Choose an action for each pill gesture", null),
+            Triple("Concurrent activity bubble", "Choose how companion activities appear", null),
+            Triple("Advanced", "Position, dimensions, and schedule controls", null)
+        )
+        "music" -> listOf(
+            Triple("Music player", "Playback, collapsed display, and visualizer", null),
+            Triple("Advanced", "Media pill dimensions and visualizer sizing", null)
+        )
+        "tasks" -> listOf(
+            Triple("Pill task preview", "Choose the glanceable task summary and its background", null),
+            Triple("Task lists", "Create and maintain local task lists", null),
+            Triple("Tasks", "Organize, filter, schedule, and complete tasks", null),
+            Triple("Planning and focus", "Calendar agenda and Pomodoro focus timer", null),
+            Triple("Advanced", "Task preview sizing and text controls", null)
+        )
+        "notifications" -> listOf(
+            Triple("Auto expand", "Choose how notification arrivals expand and collapse", null),
+            Triple("Notification queue appearance", "Choose queue theme, count badge, and icon stack", null),
+            Triple("Which notifications show", "Choose event types, apps, and priority", null),
+            Triple("Quick reply text", "Edit the suggested reply phrases", null),
+            Triple("Notification action buttons", "Set action button style, size, and position", null),
+            Triple("Quick reply button appearance", "Set reply button style, size, and position", null),
+            Triple("Notification history", "Open saved notifications and history options", "privacy"),
+            Triple("Advanced", "Timing, height, and activity priority", null)
+        )
+        "maps" -> listOf(
+            Triple("Navigation visibility", "Choose whether Maps navigation and ETA are shown", null),
+            Triple("Expanded route layout", "Choose the expanded Maps card layout", null),
+            Triple("Advanced", "Maps pill sizing controls", null)
+        )
+        "pinned", "quick" -> listOf(
+            Triple("Pinned apps in the pill", "Enable the panel and choose its gesture", null),
+            Triple("Selected apps", "Review and remove pinned shortcuts", null),
+            Triple("Installed apps", "Search installed apps to add shortcuts", null),
+            Triple("Pinned panel background", "Tune surface, blur, and dimming", null),
+            Triple("Advanced", "Grid dimensions and icon sizing", null)
+        )
+        "charging" -> listOf(
+            Triple("Charging", "Ring, readout, alerts, and animation", null),
+            Triple("Charging sessions", "View local charging session summaries", null),
+            Triple("Advanced", "Charging pill dimensions and precision controls", null)
+        )
+        "look" -> listOf(
+            Triple("App theme", "Follow the system, Light, Dark, or AMOLED", null),
+            Triple("Pill appearance", "Choose pill theme, typography, and animation", null),
+            Triple("Lock screen", "Control pill visibility and private details", null),
+            Triple("Motion", "Choose animation speed and reduced-motion behavior", null),
+            Triple("Frosted glass", "Use a translucent pill surface", null),
+            Triple("Pill backdrop blur", "Control pill-local and screen backdrop blur", null),
+            Triple("Custom image widget", "Choose the optional image shown in the pill", null),
+            Triple("Advanced", "Text and image dimensions", null)
+        )
+        "privacy" -> listOf(
+            Triple("History and hidden apps", "Manage local notification history and app filtering", null)
+        )
+        "tools" -> listOf(
+            Triple("Tools", "Backup, restore, import, and reset settings", null),
+            Triple("Launcher shortcuts", "Show Task Manager and Notification Manager icons", null)
+        )
+        else -> emptyList()
+    }
+
+    private fun settingsGroupDescription(group: String): String = settingsGroups(cat.orEmpty())
+        .firstOrNull { it.first == group }?.second ?: "Adjust these related settings together."
+
+    private fun buildSettingsGroupIndex(section: String) {
+        val groups = settingsGroups(section)
+        if (groups.isEmpty()) return
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        groups.forEach { (title, description, destination) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                minimumHeight = dp(76)
+                setPadding(dp(14), dp(10), dp(12), dp(10))
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(if (isLightAppTheme()) 0x183C4855 else 0x20FFFFFF),
+                    GradientDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                        setColor(if (isLightAppTheme()) Color.WHITE else if (appTheme() == "amoled") 0xFF080808.toInt() else 0xFF171C22.toInt())
+                        setStroke(dp(1), if (isLightAppTheme()) 0xFFE5E8EC.toInt() else if (appTheme() == "amoled") 0xFF252525.toInt() else 0xFF2A3038.toInt())
+                    },
+                    GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; setColor(0xFF777777.toInt()) }
+                )
+                isClickable = true
+                isFocusable = true
+                contentDescription = "$title. $description. Open settings page."
+            }
+            val text = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(this@MainActivity).apply {
+                    text = title
+                    textSize = 16f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(primaryTextColor())
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = description
+                    textSize = 12f
+                    setTextColor(secondaryTextColor())
+                    setPadding(0, dp(3), 0, 0)
+                })
+            }
+            row.addView(text)
+            row.addView(TextView(this).apply {
+                setText("›")
+                textSize = 24f
+                gravity = android.view.Gravity.CENTER
+                setTextColor(if (isLightAppTheme()) 0xFF64748B.toInt() else 0xFF8CA2B8.toInt())
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(44))
+            })
+            row.setOnClickListener {
+                val targetSection = destination ?: section
+                val targetPage = if (destination == null) title else null
+                openSettingsPage(targetSection, targetPage)
+            }
+            list.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) })
+        }
+        col.addView(list)
+    }
+
+    private fun openSettingsPage(section: String, page: String?) {
+        startActivity(Intent(this, MainActivity::class.java)
+            .putExtra("cat", section)
+            .apply { page?.let { putExtra("subpage", it) } })
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DiagLog.installCrashHandler(this)
-        // Android 13 and newer ask before showing any notification, including the small "running" one
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
-        }
-        cat = intent.getStringExtra("cat")
+        val shortcutName = intent.component?.className.orEmpty()
+        cat = intent.getStringExtra("cat") ?: if (shortcutName.endsWith("TaskManagerShortcut")) "tasks" else null
+        subpage = intent.getStringExtra("subpage") ?: if (shortcutName.endsWith("TaskManagerShortcut")) "Tasks" else null
+        syncLauncherShortcuts()
         applySettingsSystemBars()
         col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -232,11 +381,12 @@ class MainActivity : ComponentActivity() {
             col.setPadding(dp(20), dp(4), dp(20), dp(28))
             buildHome()
             setContentView(buildOneUiHomeScreen())
+            showNotificationDisclosureIfNeeded()
             return
         } else {
             addSectionToolbar()
             addSettingsIntro()
-            sectionPreview(cat!!)?.let { col.addView(it) }
+            if (subpage == null) sectionPreview(cat!!)?.let { col.addView(it) }
         }
         status = TextView(this).apply {
             textSize = 13f
@@ -245,7 +395,9 @@ class MainActivity : ComponentActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
 
-        when (cat) {
+        if (cat != null && subpage == null) {
+            buildSettingsGroupIndex(cat!!)
+        } else when (cat) {
             null -> buildHome()
             "setup" -> buildSetup()
             "diagnostics" -> buildDiagnostics()
@@ -269,6 +421,7 @@ class MainActivity : ComponentActivity() {
             addView(col)
         }
         setContentView(settingsScroll)
+        showNotificationDisclosureIfNeeded()
         intent.getStringExtra("focusSetting")?.let { key ->
             settingsScroll.post {
                 val target = col.findViewWithTag<View>(settingTag(key)) ?: return@post
@@ -279,6 +432,22 @@ class MainActivity : ComponentActivity() {
                 settingsScroll.smoothScrollTo(0, (bounds.top - dp(18)).coerceAtLeast(0))
             }
         }
+    }
+
+    private fun showNotificationDisclosureIfNeeded() {
+        if (PrivacyDisclosures.accepted(this, PrivacyDisclosures.NOTIFICATION_ACCEPTED)) {
+            requestPostNotificationPermissionOnce()
+            return
+        }
+        PrivacyDisclosures.showNotifications(this) { requestPostNotificationPermissionOnce() }
+    }
+
+    private fun requestPostNotificationPermissionOnce() {
+        if (android.os.Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            prefs.getBoolean("postNotificationPermissionAsked", false)) return
+        prefs.edit().putBoolean("postNotificationPermissionAsked", true).apply()
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
     }
 
     private fun applySettingsSystemBars() {
@@ -560,8 +729,10 @@ class MainActivity : ComponentActivity() {
         add("tasks", "Task preview list", "taskPreviewList", CapsuleTaskStore.ALL_LISTS, "upcoming today starred")
         add("tasks", "Swipe to browse task preview", "taskPreviewSwipe", true, "gesture")
         add("tasks", "Tasks shown in the pill", "taskPreviewLimit", 3, "count", true)
+        add("tasks", "Auto-fit task preview width and height", "taskPreviewAutoSize", true, "automatic fit")
         add("tasks", "Show completed tasks", "taskShowCompleted", false, "done complete")
         add("tasks", "Task manager filter", "taskFilter", CapsuleTaskStore.ALL_LISTS, "list filter")
+        add("tasks", "Task order", "taskOrderMode", "smart", "manual reorder")
         addSizing("tasks", "Tasks and idle pill", 100, 40, 340, 160)
 
         add("notifications", "Expand for new notifications", "notifAutoExpand", true, "arrival")
@@ -584,7 +755,7 @@ class MainActivity : ComponentActivity() {
         add("notifications", "Notification action button style", "notifActionStyle", "filled", "filled outlined text pill matched")
         add("notifications", "Notification action button size", "notifActionSize", 48, "height touch target", true)
         add("notifications", "Notification action button minimum width", "notifActionMinWidth", 56, "button width", true)
-        add("notifications", "Notification action button position", "notifActionPosition", "start", "left center right alignment")
+        add("notifications", "Notification action column alignment", "notifActionPosition", "start", "right side top center bottom position")
         add("notifications", "Quick reply button style", "quickReplyStyle", "filled", "filled outlined text pill matched")
         add("notifications", "Quick reply button size", "quickReplySize", 48, "height touch target", true)
         add("notifications", "Quick reply button minimum width", "quickReplyMinWidth", 56, "button width", true)
@@ -611,7 +782,6 @@ class MainActivity : ComponentActivity() {
         add("pinned", "Pinned panel dim background", "pinnedDimEnabled", false, "dim wallpaper")
         add("pinned", "Pinned panel dim strength", "pinnedDimAmount", 30, "dim percent", true)
         add("pinned", "Pinned panel surface", "pinnedPanelSurface", "theme", "transparent pill theme custom color")
-        add("pinned", "Pinned panel custom color", "pinnedPanelCustomColor", 0xDD20262D.toInt(), "hex background")
         add("pinned", "Pinned panel color opacity", "pinnedPanelOpacity", 90, "alpha transparency", true)
 
         add("charging", "Show charging status", "showCharging", true, "battery")
@@ -654,10 +824,20 @@ class MainActivity : ComponentActivity() {
         add("look", "Pill backdrop blur radius", "pillBlurRadius", 40, "blur strength", true)
         add("look", "Pill-only background blur", "pillLocalBlur", false, "local window blur")
         add("look", "Pill-only blur radius", "pillLocalBlurRadius", 40, "local blur strength", true)
+        add("look", "Tint blurred pill surfaces", "pillBlurTintEnabled", true, "clear untinted blur")
+        add("look", "Automatic reduced motion when lagging", "autoReduceMotionOnLag", true, "performance frame lag")
+        add("look", "Main pill background and color picker", "mainPillSurface", "theme", "custom solid color hue saturation brightness")
+        add("look", "Notification pill background and color picker", "notificationPillSurface", "theme", "custom solid color hue saturation brightness")
+        add("look", "Charging pill background and color picker", "chargingPillSurface", "theme", "custom solid color hue saturation brightness")
+        add("look", "Custom image height", "imageHeightPercent", 30, "screen height percent", true)
+        add("look", "Custom image width", "imageWidthPercent", 90, "screen width percent", true)
+        add("notifications", "Stack app icons in notification pill", "notificationIconStackLeft", false, "overlapping icons")
+        add("notifications", "Stack app icons in main pill", "notificationIconStackMain", false, "overlapping icons")
+        add("notifications", "Notification stack icon size", "notificationStackIconSize", 24, "stack size overlapping", true)
         add("look", "Custom image widget", "imageWidget", false, "wallpaper image")
-        add("look", "Custom image height", "imageHeight", 120, "image size", true)
 
         add("privacy", "On-device notification history", "historyOn", false, "local history")
+        add("privacy", "Group notification history by app", "historyGroupByApp", false, "history grouped")
         add("privacy", "Hidden notification apps", "blockedApps", "", "hide package filter")
         entries
     }
@@ -1183,13 +1363,19 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             }
             !KeepAlive.isListenerEnabled(this) -> {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                PrivacyDisclosures.showNotifications(this) {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
             }
             else -> {
                 runCatching { NotificationListenerService.requestRebind(ComponentName(this, CapsuleService::class.java)) }
                 KeepAlive.schedule(this, 1_000L)
                 android.widget.Toast.makeText(this, "Reconnect requested. Refresh in a moment.", android.widget.Toast.LENGTH_SHORT).show()
                 showDiagnostics()
+                val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                listOf(1_500L, 4_000L, 8_000L).forEach { delay ->
+                    mainHandler.postDelayed({ if (!isFinishing && !isDestroyed) showDiagnostics() }, delay)
+                }
             }
         }
     }
@@ -1334,6 +1520,14 @@ class MainActivity : ComponentActivity() {
         homeTile("Maps", "Route details and expanded layout", "maps")
         homeTile("Charging", "Battery animation, alerts and layout", "charging")
         homeTile("Apps & Tasks", "Pinned shortcuts and your local task lists", "apps_tasks")
+        homeTile(
+            "Task Manager", "Your task lists, planning and focus", "tasks",
+            onClick = { _, _ -> openSettingsPage("tasks", "Tasks") }
+        )
+        homeTile(
+            "Notification Manager", "Inbox, saved history and app filters", "notification_manager",
+            onClick = { _, _ -> startActivity(Intent(this, HistoryActivity::class.java)) }
+        )
 
         val moreExpanded = prefs.getBoolean("homeMoreExpanded", false)
         val moreContent = LinearLayout(this).apply {
@@ -1373,7 +1567,7 @@ class MainActivity : ComponentActivity() {
             "music" -> 0xFF7654C8.toInt()
             "maps" -> 0xFF1677D2.toInt()
             "charging" -> 0xFF168A58.toInt()
-            "notifications" -> 0xFFD16C24.toInt()
+            "notifications", "notification_manager" -> 0xFFD16C24.toInt()
             "tasks", "pinned", "apps_tasks" -> 0xFF5367B8.toInt()
             else -> if (isLightAppTheme()) 0xFF287A68.toInt() else 0xFF7ED4B5.toInt()
         }
@@ -1383,7 +1577,7 @@ class MainActivity : ComponentActivity() {
             "music" -> R.drawable.ic_cat_music
             "apps_tasks" -> R.drawable.ic_cat_apps
             "tasks" -> R.drawable.ic_cat_tasks
-            "notifications" -> R.drawable.ic_cat_notifications
+            "notifications", "notification_manager" -> R.drawable.ic_cat_notifications
             "maps" -> R.drawable.ic_cat_maps
             "pinned" -> R.drawable.ic_cat_apps
             "charging" -> R.drawable.ic_cat_charging
@@ -1534,10 +1728,14 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
         button(perms, "2. Notification access") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            PrivacyDisclosures.showNotifications(this) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
         }
         button(perms, "3. Keep-alive (Accessibility)") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            PrivacyDisclosures.showAccessibility(this) {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
         }
         button(perms, "4. App info (battery: No restrictions, Autostart)") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
@@ -1844,6 +2042,7 @@ class MainActivity : ComponentActivity() {
         val previewSettings = card("Pill task preview")
         toggle(previewSettings, "Show tasks when expanding an idle pill", "taskPreviewIdleEnabled",
             prefs.getBoolean("taskPreviewIdleEnabled", prefs.getBoolean("taskPreviewEnabled", true)))
+        toggle(previewSettings, "Auto-fit expanded task pill to visible tasks", "taskPreviewAutoSize", true)
         val listButton = styledButton().apply {
             text = "Preview list: ${prefs.getString("taskPreviewList", CapsuleTaskStore.ALL_LISTS) ?: CapsuleTaskStore.ALL_LISTS}"
             tag = settingTag("taskPreviewList")
@@ -1882,6 +2081,13 @@ class MainActivity : ComponentActivity() {
         fun currentFilter() = prefs.getString("taskFilter", CapsuleTaskStore.ALL_LISTS) ?: CapsuleTaskStore.ALL_LISTS
         fun updateFilterLabel() { filterButton.text = "List: ${currentFilter()}" }
         updateFilterLabel()
+        val orderButton = styledButton().apply { tag = settingTag("taskOrderMode") }
+        fun currentOrderMode() = (prefs.getString("taskOrderMode", "smart") ?: "smart")
+            .takeIf { it in setOf("smart", "manual") } ?: "smart"
+        fun updateOrderLabel() {
+            orderButton.text = "Order: ${if (currentOrderMode() == "manual") "Manual" else "Smart"}"
+        }
+        updateOrderLabel()
         var taskListView: LinearLayout? = null
         fun refresh() {
             val list = taskListView ?: return
@@ -1928,6 +2134,34 @@ class MainActivity : ComponentActivity() {
                         setTextColor(secondaryTextColor())
                     })
                 })
+                if (currentOrderMode() == "manual") {
+                    val visibleTasks = CapsuleTaskStore.filtered(
+                        prefs, currentFilter(), prefs.getBoolean("taskShowCompleted", false)
+                    )
+                    val taskPosition = visibleTasks.indexOfFirst { it.id == task.id }
+                    val moveControls = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = android.view.Gravity.CENTER
+                    }
+                    fun moveControl(glyph: String, offset: Int, enabled: Boolean) = TextView(this).apply {
+                        text = glyph
+                        textSize = 16f
+                        gravity = android.view.Gravity.CENTER
+                        alpha = if (enabled) 1f else 0.35f
+                        isEnabled = enabled
+                        contentDescription = "Move ${task.title} ${if (offset < 0) "up" else "down"}"
+                        setPadding(dp(5), dp(1), dp(5), dp(1))
+                        setOnClickListener {
+                            if (CapsuleTaskStore.moveVisibleTask(
+                                    prefs, currentFilter(), task.id, offset,
+                                    prefs.getBoolean("taskShowCompleted", false)
+                                )) refresh()
+                        }
+                    }
+                    moveControls.addView(moveControl("▲", -1, taskPosition > 0))
+                    moveControls.addView(moveControl("▼", 1, taskPosition in 0 until visibleTasks.lastIndex))
+                    row.addView(moveControls)
+                }
                 val delete = TextView(this).apply {
                     text = "×"
                     textSize = 22f
@@ -1958,7 +2192,18 @@ class MainActivity : ComponentActivity() {
                     refresh()
                 }.show()
         }
+        orderButton.setOnClickListener {
+            val modes = arrayOf("Smart order (priority and due date)", "Manual order (move tasks up and down)")
+            AlertDialog.Builder(this).setTitle("Task order")
+                .setSingleChoiceItems(modes, if (currentOrderMode() == "manual") 1 else 0) { dialog, which ->
+                    prefs.edit().putString("taskOrderMode", if (which == 1) "manual" else "smart").apply()
+                    updateOrderLabel()
+                    dialog.dismiss()
+                    refresh()
+                }.setNegativeButton("Cancel", null).show()
+        }
         tasksCard.addView(filterButton)
+        tasksCard.addView(orderButton)
         button(tasksCard, "Add task") { showTaskEditor(null, ::refresh) }
         taskListView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         tasksCard.addView(taskListView)
@@ -2135,6 +2380,9 @@ class MainActivity : ComponentActivity() {
         )
 
         val shown = card("Which notifications show")
+        toggle(shown, "Show overlapping app icons in the left notification pill", "notificationIconStackLeft", false)
+        toggle(shown, "Show overlapping app icons on the main pill", "notificationIconStackMain", false)
+        slider(shown, "Stacked app icon size (dp)", "notificationStackIconSize", 16, 36, 24)
         toggle(shown, "Other notifications", "showNotifs", true)
         toggle(shown, "Phone events (unlock, headphones, Bluetooth)", "showEvents", true)
         toggle(shown, "Downloads and progress activities", "showDownloads", true)
@@ -2179,7 +2427,7 @@ class MainActivity : ComponentActivity() {
 
         val actionAppearance = card("Notification action buttons")
         actionAppearance.addView(TextView(this).apply {
-            text = "Style these buttons separately from the pill theme. Actions supplied by the notification app appear here when available."
+            text = "Notification-provided actions sit in a column beside the message. Change their height and minimum width here; these settings are separate from the pill theme."
             textSize = 12f
             setTextColor(secondaryTextColor())
             setPadding(dp(2), dp(2), dp(2), dp(5))
@@ -2192,8 +2440,8 @@ class MainActivity : ComponentActivity() {
         slider(actionAppearance, "Button height (dp)", "notifActionSize", 44, 60, 48)
         slider(actionAppearance, "Minimum button width (dp)", "notifActionMinWidth", 44, 120, 56)
         appearanceChoiceButton(
-            actionAppearance, "Button alignment", "notifActionPosition",
-            listOf("start" to "Start", "center" to "Center", "end" to "End"), "start"
+            actionAppearance, "Vertical position beside the message", "notifActionPosition",
+            listOf("start" to "Top", "center" to "Center", "end" to "Bottom"), "start"
         )
 
         val replyAppearance = card("Quick reply button appearance")
@@ -2220,7 +2468,7 @@ class MainActivity : ComponentActivity() {
         slider(timing, "Seconds before it collapses", "notifSeconds", 2, 15, 4)
         val heights = card("Expanded sizes", advanced)
         heights.addView(TextView(this).apply {
-            text = "Short notifications fit their content. This value caps taller messages; text ends with an ellipsis instead of scrolling. Reply and action buttons keep their minimum space."
+            text = "The title and message wrap into multiple rows. Capsule uses the available height up to this limit; longer messages are shortened with an ellipsis. Quick replies remain below the message."
             textSize = 12f
             setTextColor(secondaryTextColor())
             setPadding(dp(2), 0, dp(2), dp(6))
@@ -2875,29 +3123,10 @@ class MainActivity : ComponentActivity() {
         ) { mode -> customPanelControls.visibility = if (mode == "custom") View.VISIBLE else View.GONE }
         customPanelColor.setOnClickListener {
             val color = prefs.getInt("pinnedPanelCustomColor", 0xDD20262D.toInt())
-            val input = EditText(this).apply {
-                hint = "#RRGGBB or #AARRGGBB"
-                setSingleLine(true)
-                setText("#%06X".format(color and 0x00FFFFFF))
-                setSelection(text.length)
+            showBackgroundColorPicker("Pinned panel background", color, forceOpaque = false) { selected ->
+                prefs.edit().putInt("pinnedPanelCustomColor", selected).apply()
+                customPanelColor.text = "Custom panel color: #%06X".format(selected and 0x00FFFFFF)
             }
-            AlertDialog.Builder(this)
-                .setTitle("Pinned panel custom color")
-                .setMessage("Enter a hex color. Opacity is adjusted with the slider below.")
-                .setView(input)
-                .setPositiveButton("Apply") { _, _ ->
-                    val raw = input.text.toString().trim().let { if (it.startsWith("#")) it else "#$it" }
-                    runCatching { android.graphics.Color.parseColor(raw) }
-                        .onSuccess { parsed ->
-                            prefs.edit().putInt("pinnedPanelCustomColor", parsed).apply()
-                            customPanelColor.text = "Custom panel color: #%06X".format(parsed and 0x00FFFFFF)
-                        }
-                        .onFailure {
-                            android.widget.Toast.makeText(this, "Use #RRGGBB or #AARRGGBB", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
         }
         customPanelControls.addView(customPanelColor)
         slider(customPanelControls, "Custom panel opacity (%)", "pinnedPanelOpacity", 15, 100, 90)
@@ -3420,6 +3649,13 @@ class MainActivity : ComponentActivity() {
         val motion = card("Motion")
         motionPresetButton(motion)
         toggle(motion, "Reduce motion (short, non-staggered transitions)", "reduceMotion", false)
+        toggle(motion, "Automatically reduce motion if animations lag", "autoReduceMotionOnLag", true)
+        motion.addView(TextView(this).apply {
+            text = "Capsule watches sustained frame delays during pill animations and temporarily uses reduced motion. It returns to the selected style after the device settles."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(4), dp(2), dp(2))
+        })
 
         val blur = card("Frosted glass")
         toggle(blur, "Frosted translucent glass (safe mode)", "blur", false)
@@ -3432,9 +3668,20 @@ class MainActivity : ComponentActivity() {
 
         val pillBackdrop = card("Pill backdrop blur")
         toggle(pillBackdrop, "Blur inside the pill shape", "pillLocalBlur", false)
-        slider(pillBackdrop, "Pill-only blur radius", "pillLocalBlurRadius", 10, 100, 40)
+        slider(pillBackdrop, "Pill-only blur radius", "pillLocalBlurRadius", 0, 100, 40)
         toggle(pillBackdrop, "Blur the screen behind the pill", "pillBackdropBlur", false)
-        slider(pillBackdrop, "Backdrop blur radius", "pillBlurRadius", 10, 100, 40)
+        slider(pillBackdrop, "Backdrop blur radius", "pillBlurRadius", 0, 100, 40)
+        toggle(pillBackdrop, "Tint the blurred pill surface", "pillBlurTintEnabled", true)
+        pillBackdrop.addView(TextView(this).apply {
+            text = "Turn tint off for clear blur. When pill-only blur is off, choose a separate solid surface color for each pill below."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(4), dp(2), dp(2))
+        })
+        val surfaces = card("Pill surface colors", pillBackdrop)
+        customPillSurface(surfaces, "Main pill", "mainPillSurface", "mainPillColor", 0xFF17191D.toInt())
+        customPillSurface(surfaces, "Notification pill", "notificationPillSurface", "notificationPillColor", 0xFF17191D.toInt())
+        customPillSurface(surfaces, "Charging pill", "chargingPillSurface", "chargingPillColor", 0xFF17191D.toInt())
         pillBackdrop.addView(TextView(this).apply {
             text = "Pill-only blur is clipped to the pill window when Android and the phone maker allow it. Screen backdrop blur is a separate system effect and can also blur nearby interface areas. If pill-only blur is unavailable, Capsule keeps the translucent theme surface."
             textSize = 12f
@@ -3443,7 +3690,13 @@ class MainActivity : ComponentActivity() {
         })
 
         val image = card("Custom image widget")
-        toggle(image, "Show the image in the pill (when nothing else is playing)", "imageWidget", false)
+        toggle(image, "Show image automatically when the pill is idle", "imageWidget", false)
+        image.addView(TextView(this).apply {
+            text = "Assign Show image widget to a gesture to open the image over the current activity. Use the same gesture again to return to it."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(4), dp(2), dp(2))
+        })
         button(image, "Choose image") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = "image/*"
@@ -3454,12 +3707,193 @@ class MainActivity : ComponentActivity() {
         val type = card("Text sizing", advanced)
         slider(type, "Text size (%)", "textScale", 70, 150, 100)
         val imageSizing = card("Custom image sizing", advanced)
-        slider(imageSizing, "Image height (dp)", "imageHeight", 40, 220, 120)
+        slider(imageSizing, "Image height (% of screen)", "imageHeightPercent", 10, 80, 30)
+        slider(imageSizing, "Image width (% of screen)", "imageWidthPercent", 40, 100, 90)
+    }
+
+    private fun customPillSurface(
+        parent: LinearLayout,
+        title: String,
+        modeKey: String,
+        colorKey: String,
+        defaultColor: Int
+    ) {
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        appearanceChoiceButton(
+            parent, "$title surface", modeKey,
+            listOf("theme" to "Match pill theme", "custom" to "Custom solid color"), "theme"
+        ) { mode -> controls.visibility = if (mode == "custom") View.VISIBLE else View.GONE }
+        val choose = styledButton()
+        fun updateLabel() {
+            val color = prefs.getInt(colorKey, defaultColor)
+            choose.text = "$title color: #%06X".format(color and 0x00FFFFFF)
+        }
+        updateLabel()
+        choose.tag = settingTag(colorKey)
+        choose.setOnClickListener {
+            val color = prefs.getInt(colorKey, defaultColor)
+            showBackgroundColorPicker("$title background", color, forceOpaque = true) { selected ->
+                prefs.edit().putInt(colorKey, selected).apply()
+                updateLabel()
+            }
+        }
+        controls.addView(choose)
+        parent.addView(controls)
+        controls.visibility = if ((prefs.getString(modeKey, "theme") ?: "theme") == "custom") View.VISIBLE else View.GONE
+    }
+
+    private fun showBackgroundColorPicker(
+        title: String,
+        initialColor: Int,
+        forceOpaque: Boolean,
+        onApply: (Int) -> Unit
+    ) {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(initialColor, hsv)
+        var selectedColor = initialColor
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val preview = View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(selectedColor)
+                setStroke(dp(1), if (isLightAppTheme()) 0x55304050 else 0x66FFFFFF)
+            }
+            contentDescription = "Selected background color"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { bottomMargin = dp(8) }
+        }
+        val hexInput = EditText(this).apply {
+            hint = if (forceOpaque) "#RRGGBB" else "#AARRGGBB"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setTextColor(primaryTextColor())
+            setHintTextColor(secondaryTextColor())
+            setText(if (forceOpaque) "#%06X".format(initialColor and 0x00FFFFFF) else "#%08X".format(initialColor))
+            setSelection(text.length)
+        }
+        var syncingFromHex = false
+        lateinit var hueSlider: SeekBar
+        lateinit var saturationSlider: SeekBar
+        lateinit var brightnessSlider: SeekBar
+
+        fun renderSelected() {
+            val alpha = if (forceOpaque) 255 else Color.alpha(initialColor)
+            selectedColor = Color.HSVToColor(alpha, hsv)
+            preview.background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(selectedColor)
+                setStroke(dp(1), if (isLightAppTheme()) 0x55304050 else 0x66FFFFFF)
+            }
+            val formatted = if (forceOpaque) "#%06X".format(selectedColor and 0x00FFFFFF)
+                else "#%08X".format(selectedColor)
+            if (hexInput.text.toString() != formatted) {
+                syncingFromHex = true
+                hexInput.setText(formatted)
+                hexInput.setSelection(hexInput.text.length)
+                syncingFromHex = false
+            }
+        }
+
+        fun addColorSlider(label: String, max: Int, progress: Int, onChange: (Int) -> Unit): SeekBar {
+            val valueLabel = TextView(this).apply {
+                textSize = 12f
+                setTextColor(secondaryTextColor())
+                setPadding(dp(2), dp(7), dp(2), 0)
+            }
+            panel.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(primaryTextColor())
+                setPadding(dp(2), dp(7), dp(2), 0)
+            })
+            panel.addView(valueLabel)
+            return SeekBar(this).apply {
+                this.max = max
+                this.progress = progress.coerceIn(0, max)
+                minHeight = dp(38)
+                contentDescription = "$label color slider"
+                progressTintList = android.content.res.ColorStateList.valueOf(if (isLightAppTheme()) 0xFF168A72.toInt() else 0xFF7DE2BF.toInt())
+                thumbTintList = progressTintList
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar, value: Int, fromUser: Boolean) {
+                        valueLabel.text = if (label == "Hue") "$value°" else "$value%"
+                        onChange(value)
+                        if (!syncingFromHex) renderSelected()
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar) {}
+                })
+            }.also { bar ->
+                panel.addView(bar)
+                valueLabel.text = if (label == "Hue") "${bar.progress}°" else "${bar.progress}%"
+            }
+        }
+
+        panel.addView(preview)
+        hueSlider = addColorSlider("Hue", 359, hsv[0].toInt()) { hsv[0] = it.toFloat() }
+        saturationSlider = addColorSlider("Saturation", 100, (hsv[1] * 100).toInt()) { hsv[1] = it / 100f }
+        brightnessSlider = addColorSlider("Brightness", 100, (hsv[2] * 100).toInt()) { hsv[2] = it / 100f }
+        panel.addView(TextView(this).apply {
+            text = "Adjust the color with the sliders or enter a hex value. Panel opacity remains controlled by its separate setting."
+            textSize = 12f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(2), dp(5), dp(2), dp(3))
+        })
+        panel.addView(hexInput)
+        hexInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (syncingFromHex) return
+                val raw = s?.toString()?.trim().orEmpty()
+                val parsed: Int = runCatching { Color.parseColor(raw) }.getOrNull() ?: return
+                selectedColor = if (forceOpaque) (0xFF shl 24) or (parsed and 0x00FFFFFF) else parsed
+                Color.colorToHSV(selectedColor, hsv)
+                preview.background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(selectedColor)
+                    setStroke(dp(1), if (isLightAppTheme()) 0x55304050 else 0x66FFFFFF)
+                }
+                syncingFromHex = true
+                hueSlider.progress = hsv[0].toInt().coerceIn(0, 359)
+                saturationSlider.progress = (hsv[1] * 100).toInt().coerceIn(0, 100)
+                brightnessSlider.progress = (hsv[2] * 100).toInt().coerceIn(0, 100)
+                syncingFromHex = false
+            }
+        })
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(panel)
+            .setPositiveButton("Apply", null)
+            .setNegativeButton("Cancel", null)
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val raw = hexInput.text.toString().trim()
+            val parsed: Int? = runCatching { Color.parseColor(raw) }.getOrNull()
+            if (parsed == null) {
+                hexInput.error = "Enter a valid hex color"
+                return@setOnClickListener
+            }
+            val result = if (forceOpaque) (0xFF shl 24) or (parsed and 0x00FFFFFF) else parsed
+            onApply(result)
+            dialog.dismiss()
+        }
     }
 
     private fun buildPrivacy() {
         val privacy = card("History and hidden apps")
         toggle(privacy, "Keep notification history on this phone (off by default)", "historyOn", false)
+        toggle(privacy, "Group notification history by app", "historyGroupByApp", false)
+        privacy.addView(TextView(this).apply {
+            text = "History is stored on this device only. The Notification Manager lets you search, filter, snooze, and review dismissed alerts."
+            textSize = 13f
+            setTextColor(secondaryTextColor())
+            setPadding(dp(4), dp(3), dp(4), dp(8))
+        })
         val blockField = EditText(this).apply {
             tag = settingTag("blockedApps")
             hint = "Hide notifications from these apps (package names, comma separated)"
@@ -3474,12 +3908,18 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putString("blockedApps", blockField.text.toString()).apply()
             android.widget.Toast.makeText(this, "Hidden-app list saved", android.widget.Toast.LENGTH_SHORT).show()
         }
-        button(privacy, "Open notification history") { startActivity(Intent(this, HistoryActivity::class.java)) }
+        button(privacy, "Open Notification Manager") { startActivity(Intent(this, HistoryActivity::class.java)) }
         addSectionResetButton(privacy, "privacy")
     }
 
     private fun buildTools() {
         val tools = card("Tools")
+        toggle(tools, "Show Task Manager in the app launcher", "launcherTaskManager", false) { syncLauncherShortcuts() }
+        toggle(tools, "Show Notification Manager in the app launcher", "launcherNotificationManager", false) { syncLauncherShortcuts() }
+        tools.addView(TextView(this).apply {
+            text = "These are optional shortcuts. The main Capsule Lite icon stays available."
+            textSize = 12f; setTextColor(secondaryTextColor()); setPadding(dp(4), 0, dp(4), dp(10))
+        })
         val backupNote = TextView(this).apply {
             text = "Settings backups use a versioned JSON format. Older backups are supported; restore asks before changing your current settings."
             textSize = 13f
@@ -3517,6 +3957,28 @@ class MainActivity : ComponentActivity() {
                 }
                 .show()
         }
+    }
+
+    private fun syncLauncherShortcuts() {
+        val manager = packageManager
+        // Manifest aliases live in the namespace package, which can differ from
+        // applicationId. Keep ComponentName's package as the installed app ID,
+        // but resolve the alias class from MainActivity's code namespace.
+        val aliasPackage = MainActivity::class.java.name.substringBeforeLast('.')
+        fun setEnabled(className: String, enabled: Boolean) {
+            runCatching {
+                manager.setComponentEnabledSetting(
+                    ComponentName(packageName, "$aliasPackage.$className"),
+                    if (enabled) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP
+                )
+            }.onFailure { error ->
+                DiagLog.add(this, "launcher shortcut update failed: ${error.javaClass.simpleName}")
+            }
+        }
+        setEnabled("TaskManagerShortcut", prefs.getBoolean("launcherTaskManager", false))
+        setEnabled("NotificationManagerShortcut", prefs.getBoolean("launcherNotificationManager", false))
     }
 
     // Section descriptions and card hierarchy keep settings easy to scan.
@@ -4031,7 +4493,7 @@ class MainActivity : ComponentActivity() {
                 json.put("_capsuleLiteBackupVersion", 1)
                 json.put("_capsuleLiteExportedAt", System.currentTimeMillis())
                 for ((k, v) in prefs.all) {
-                    if (k == "diag" || k == "testPill") continue
+                    if (k == "diag" || k == "testPill" || k.endsWith("DisclosureAccepted")) continue
                     json.put(k, v)
                 }
                 val output = contentResolver.openOutputStream(uri, "wt")
@@ -4082,7 +4544,7 @@ class MainActivity : ComponentActivity() {
                         var restoredCount = 0
                         while (keys.hasNext()) {
                             val k = keys.next()
-                            if (k == "diag" || k == "testPill" ||
+                            if (k == "diag" || k == "testPill" || k.endsWith("DisclosureAccepted") ||
                                 k == "_capsuleLiteBackupVersion" || k == "_capsuleLiteExportedAt") continue
                             when (val v = json.get(k)) {
                                 is Boolean -> { edit.putBoolean(k, v); restoredCount++ }
@@ -4125,6 +4587,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        taskFocusUiRefresh?.invoke()
         refreshHomeCustomizedBadges()
         prefs.registerOnSharedPreferenceChangeListener(queueStateListener)
         refreshQueueState()
