@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capsule · Notification studio</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:Inter,"Segoe UI",Roboto,Arial,sans-serif;color:#202738;background:#e9edf5;font-synthesis:none}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 12% 5%,#d3cbff 0,transparent 39%),radial-gradient(ellipse at 88% 80%,#b7e9e5 0,transparent 43%),#e9edf5}
+button,input,select{font:inherit}button{cursor:pointer;color:inherit}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #6d67db;outline-offset:3px}
+.shell{max-width:1180px;margin:auto;padding:30px 32px 42px}
+.mast{display:flex;align-items:center;gap:12px;margin-bottom:32px}.mark{width:42px;height:42px;border-radius:15px;background:#222c48;display:grid;place-items:center;box-shadow:0 4px 12px #25315126}.mark i{width:23px;height:9px;border-radius:20px;background:linear-gradient(90deg,#b3b1ff,#8de6dc)}
+.brand{font-weight:750;letter-spacing:-.04em;font-size:22px}.tag{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#57627a;border:1px solid #ffffffb0;border-radius:30px;padding:5px 9px;background:#ffffff55}
+.layout{display:grid;grid-template-columns:minmax(250px,1fr) minmax(350px,440px);gap:clamp(28px,8vw,110px);align-items:start}
+.intro{padding-top:18px}.eyebrow{font-size:11px;text-transform:uppercase;font-weight:750;letter-spacing:.14em;color:#525d79}.intro h1{font-size:clamp(36px,5vw,65px);line-height:1.02;letter-spacing:-.065em;margin:13px 0 16px;color:#202943}.intro p{font-size:16px;line-height:1.55;color:#4e5a70;max-width:430px;margin:0 0 24px}
+.panel{border:1px solid #ffffffcf;background:#ffffff65;backdrop-filter:blur(24px);border-radius:24px;box-shadow:0 12px 30px #3547700b;padding:20px;margin:14px 0}.panel h2{font-size:17px;letter-spacing:-.025em;margin:0 0 16px}.field{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:15px 0}.field label,.field span{font-size:14px;font-weight:600}.field select{max-width:55%;border:1px solid #cdd4e2;border-radius:12px;padding:9px;background:#ffffffa0;color:#27324b}.field input[type=range]{width:48%;accent-color:#565bd3}.switch{appearance:none;width:44px;height:26px;border-radius:18px;background:#aab3c5;position:relative;flex:none;cursor:pointer;transition:background .2s}.switch:before{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:white;box-shadow:0 1px 3px #26304b44;transition:transform .2s}.switch:checked{background:#5559ce}.switch:checked:before{transform:translateX(18px)}
+.seg{display:flex;gap:4px;padding:4px;background:#66738d17;border-radius:15px}.seg button{flex:1;border:0;padding:9px 6px;border-radius:11px;background:transparent;font-size:13px;font-weight:650;color:#526079}.seg button.active{background:#fff;color:#383ea1;box-shadow:0 2px 8px #29365b13}
+.reset{background:transparent;border:1px solid #bdc6da;border-radius:12px;padding:10px 15px;font-size:13px;font-weight:650}.hint{font-size:12px!important;margin:12px 0 0!important;line-height:1.5!important}
+.phone{position:relative;border-radius:38px;padding:7px;background:#26314b;box-shadow:0 26px 65px #26375935,0 3px 8px #2637592a;overflow:hidden;max-width:440px;width:100%}
+.screen{height:760px;max-height:calc(100vh - 110px);min-height:550px;border-radius:31px;overflow:hidden;display:flex;flex-direction:column;position:relative;background:radial-gradient(ellipse at 10% 12%,#c5baff 0,transparent 40%),radial-gradient(ellipse at 95% 33%,#95dcd5 0,transparent 42%),radial-gradient(ellipse at 30% 90%,#b5c4ff 0,transparent 45%),#e4eafb;color:#202942}
+.status{height:36px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 21px;font-size:12px;font-weight:700}.camera{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:19px;height:19px;border-radius:50%;background:#1e2942;box-shadow:inset 0 0 0 4px #344363}
+.view{padding:26px 23px 20px;flex:none}.kicker{font-size:10px;letter-spacing:.13em;text-transform:uppercase;font-weight:750;color:#536080}.view h2{font-size:34px;letter-spacing:-.06em;margin:5px 0 4px;line-height:1.12}.view p{margin:0;color:#465572;font-size:14px}
+.glass{background:#ffffff80;backdrop-filter:blur(var(--blur,24px)) saturate(135%);border:1px solid #ffffffbd;box-shadow:0 4px 12px #3245720d,inset 0 1px 0 #ffffffb0}
+.content{flex:1;min-height:0;overflow:auto;padding:0 16px 15px;scrollbar-width:thin;scrollbar-color:#8490b470 transparent}
+.search{display:flex;align-items:center;gap:10px;border-radius:17px;padding:0 13px;height:46px;margin:0 0 12px}.search input{width:100%;border:0;outline:0!important;background:transparent;color:inherit;font-size:14px}.search input::placeholder{color:#596681}
+svg.icon{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:16px;margin-bottom:14px;font-size:13px;font-weight:650}
+.toolbar .switch{width:38px;height:22px}.toolbar .switch:before{width:16px;height:16px}.toolbar .switch:checked:before{transform:translateX(16px)}
+.organize{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:17px;margin-bottom:12px;font-size:12px}.organize .field{margin:0}.organize .switch{width:38px;height:22px}.organize .switch:before{width:16px;height:16px}.organize .switch:checked:before{transform:translateX(16px)}.organize select{border:0;background:#ffffff65;color:inherit;padding:5px 7px;border-radius:8px;font-weight:650}.organize .sort-fields{display:flex;align-items:center;gap:6px;justify-content:space-between}
+.sort{display:flex;align-items:center;gap:5px;font-size:12px;color:#485674}.sort select{border:0;background:transparent;color:inherit;font-weight:700;max-width:90px}
+.section{display:flex;justify-content:space-between;align-items:center;margin:15px 4px 8px;font-size:14px;font-weight:750;letter-spacing:-.015em}.section small{font-size:11px;color:#53617d;font-weight:600}
+.notice{display:flex;gap:11px;padding:12px;border-radius:19px;margin-bottom:8px;align-items:flex-start;animation:enter .24s ease both}
+.appicon{height:38px;width:38px;flex:none;border-radius:12px;display:grid;place-items:center;color:white;font-weight:800;font-size:17px;box-shadow:inset 0 1px 0 #ffffff60}
+.notice-text{min-width:0;flex:1}.meta{display:flex;justify-content:space-between;gap:6px;font-size:11px;font-weight:700;color:#495774;align-items:center}.time{font-weight:550;white-space:nowrap}.notice h3{font-size:15px;letter-spacing:-.025em;line-height:1.25;margin:4px 0 3px}.notice p{font-size:13px;line-height:1.4;color:#46536d;margin:0;overflow-wrap:anywhere}
+.group{margin-bottom:8px;border-radius:19px;overflow:hidden}.group-head{display:flex;width:100%;align-items:center;gap:10px;border:0;background:transparent;text-align:left;padding:10px 12px;font-size:14px;font-weight:700}.group-head .count{margin-left:auto;color:#4c5685;font-size:11px;background:#c7d1f3;border-radius:20px;padding:4px 8px}.group .notice{border:0;border-top:1px solid #ffffffa0;border-radius:0;box-shadow:none;background:#ffffff35;margin:0}
+.empty{padding:28px 12px;text-align:center;color:#4a5872;font-size:14px}
+.nav{flex:none;display:flex;justify-content:center;gap:3px;align-items:center;margin:8px 16px 13px;padding:5px;border-radius:23px;align-self:center;width:min(290px,calc(100% - 32px));box-shadow:0 8px 20px #30447720,inset 0 1px 0 #ffffffc0}
+.nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;flex:1;min-width:0;height:49px;border:0;background:transparent;border-radius:17px;color:#4d5b77;font-weight:650;font-size:10px;transition:background .2s,color .2s}.nav button.active{background:#bfc8f5b0;color:#313e9a}.nav .icon{width:19px;height:19px}
+.setting-row{padding:12px 14px;border-radius:18px;margin-bottom:9px}.setting-row .field{margin:4px 0}.setting-row p{font-size:12px;color:#4d5a75;margin:5px 0}
+body.dark{background:radial-gradient(ellipse at 10% 5%,#34325b,transparent 45%),radial-gradient(ellipse at 90% 80%,#17484c,transparent 45%),#181e2d;color:#e4e9f8}
+body.dark .intro h1,body.dark .brand{color:#eef1ff}body.dark .intro p,body.dark .eyebrow,body.dark .tag{color:#bbc4df}body.dark .panel{background:#29334c9c;border-color:#64708e70}body.dark .field select,body.dark .seg button.active{background:#36415b;color:#e3e8ff;border-color:#606b88}body.dark .seg button,body.dark .reset{color:#bdc8e0}
+body.dark .screen{background:radial-gradient(ellipse at 5% 12%,#41417d 0,transparent 42%),radial-gradient(ellipse at 95% 33%,#22595c 0,transparent 40%),radial-gradient(ellipse at 25% 90%,#343e73 0,transparent 45%),#222c45;color:#eef1ff}
+body.dark .glass{background:#26344d9e;border-color:#a9b8e14a;box-shadow:0 4px 12px #10162935,inset 0 1px 0 #bacaf330}
+body.dark .view p,body.dark .kicker,body.dark .meta,body.dark .notice p,body.dark .section small,body.dark .sort,body.dark .nav button,body.dark .setting-row p,body.dark .search input::placeholder,body.dark .empty{color:#c1cce7}
+body.dark .nav button.active,body.dark .group .count{background:#435586;color:#e1e6ff}body.dark .group .notice{background:#29374f75;border-color:#a9b8e14a}
+body.clear .glass,body.clear .panel{backdrop-filter:none;background:#f2f4fc;border-color:#d5dbea}body.dark.clear .glass,body.dark.clear .panel{background:#29354f;border-color:#4b5976}
+@keyframes enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+@media(max-width:720px){.shell{padding:16px 16px 30px}.mast{margin-bottom:15px}.layout{grid-template-columns:1fr;gap:15px}.intro{padding:0}.intro h1{font-size:36px}.phone{margin:auto}.screen{max-height:none;height:690px;min-height:0}.panel{margin:9px 0;padding:15px}.intro p{margin-bottom:10px}}
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+<symbol id="bell" viewBox="0 0 24 24"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5zM10 20h4"/></symbol>
+<symbol id="archive" viewBox="0 0 24 24"><path d="M3 5h18v4H3zM5 9v11h14V9M10 13h4"/></symbol>
+<symbol id="settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="currentColor"/><circle cx="15" cy="17" r="2.5" fill="currentColor"/></symbol>
+<symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+</svg>
+<main class="shell">
+<header class="mast"><span class="mark"><i></i></span><span class="brand">Capsule</span><span class="tag">Design studio</span></header>
+<div class="layout">
+<section class="intro">
+<div class="eyebrow">Interactive preview</div>
+<h1>Notification Manager</h1>
+<p>Explore the frosted layout, configure how notifications are organized, and review the archive and settings screens.</p>
+<div class="panel">
+<h2>Appearance</h2>
+<div class="seg" id="theme"><button class="active" data-theme="light">Light</button><button data-theme="dark">Dark</button></div>
+<div class="field"><label for="blur">Glass blur</label><input type="range" id="blur" min="0" max="40" value="24"></div>
+<div class="field"><label for="solid">Reduce transparency</label><input class="switch" id="solid" type="checkbox"></div>
+</div>
+<div class="panel">
+<h2>Notification layout</h2>
+<div class="field"><label for="group">Group notifications</label><input class="switch" id="group" type="checkbox" checked></div>
+<div class="field"><label for="sort">Sort by</label><select id="sort"><option value="time">Time</option><option value="app">App name</option></select></div>
+<div class="field"><label for="direction">Order</label><select id="direction"><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></div>
+<button class="reset" id="reset">Reset preview</button>
+<p class="hint">Changes appear immediately in the preview and are saved in this browser.</p>
+</div>
+</section>
+<section class="phone" aria-label="Interactive phone preview">
+<div class="screen">
+<div class="status"><span>9:41</span><span class="camera"></span><span>▮▮▮ &nbsp;82%</span></div>
+<header class="view"><div class="kicker" id="kicker">Notification Manager</div><h2 id="title">All notifications</h2><p id="subtitle">Your latest activity, in one place.</p></header>
+<div class="content" id="content"></div>
+<nav class="nav glass" aria-label="Manager navigation">
+<button class="active" data-page="all"><svg class="icon"><use href="#bell"/></svg>All</button>
+<button data-page="archive"><svg class="icon"><use href="#archive"/></svg>Archive</button>
+<button data-page="settings"><svg class="icon"><use href="#settings"/></svg>Settings</button>
+</nav>
+</div>
+</section>
+</div>
+</main>
+<script>
+const samples=[
+{app:'WhatsApp',initial:'W',color:'#18865f',title:'Project group',text:'The updated designs are ready for review.',minutes:2},
+{app:'Gmail',initial:'M',color:'#bd4944',title:'Delivery update',text:'Your package arrives today.',minutes:18},
+{app:'WhatsApp',initial:'W',color:'#18865f',title:'Ali',text:'Can we review the new layout?',minutes:42},
+{app:'Maps',initial:'M',color:'#356fc2',title:'Route updated',text:'Turn right in 250 m · Oak Street',minutes:75},
+{app:'Gmail',initial:'M',color:'#bd4944',title:'Weekly summary',text:'Your weekly activity report is ready.',minutes:1500}
+];
+const defaults={theme:'light',blur:24,solid:false,group:true,sort:'time',direction:'desc'};
+let prefs={...defaults};try{Object.assign(prefs,JSON.parse(localStorage.getItem('capsule-preview')||'{}'))}catch{}
+let page='all',expanded=new Set();
+const $=id=>document.getElementById(id);
+function save(){try{localStorage.setItem('capsule-preview',JSON.stringify(prefs))}catch{}}
+function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
+function icon(item){const e=node('span','appicon',item.initial);e.style.background=item.color;return e}
+function when(m){return m<60?m+' min ago':m<1440?Math.floor(m/60)+' hr ago':'Yesterday'}
+function notice(item){const e=node('article','notice glass');e.append(icon(item));const t=node('div','notice-text'),meta=node('div','meta');meta.append(node('span','',item.app),node('span','time',when(item.minutes)));t.append(meta,node('h3','',item.title),node('p','',item.text));e.append(t);return e}
+function section(name,count){const e=node('div','section',name);e.append(node('small','',count+' alerts'));return e}
+function render(){
+document.body.classList.toggle('dark',prefs.theme==='dark');document.body.classList.toggle('clear',prefs.solid);document.documentElement.style.setProperty('--blur',prefs.blur+'px');
+document.querySelectorAll('[data-theme]').forEach(b=>b.classList.toggle('active',b.dataset.theme===prefs.theme));
+$('blur').value=prefs.blur;$('solid').checked=prefs.solid;$('group').checked=prefs.group;$('sort').value=prefs.sort;$('direction').value=prefs.direction;
+$('direction').options[0].textContent=prefs.sort==='app'?'A to Z':'Newest first';$('direction').options[1].textContent=prefs.sort==='app'?'Z to A':'Oldest first';
+document.querySelectorAll('[data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false')});
+const c=$('content');c.replaceChildren();c.scrollTop=0;
+if(page==='settings'){
+$('title').textContent='Settings';$('subtitle').textContent='Choose how alerts are displayed.';
+const box=node('div','setting-row glass');box.append(node('strong','','Organization'),node('p','','Use the controls in the design panel to preview grouping and sorting.'));
+const label=node('label','field');label.append(node('span','','Group notifications'));const input=node('input','switch');input.type='checkbox';input.checked=prefs.group;input.onchange=()=>{prefs.group=input.checked;save();render()};label.append(input);box.append(label);c.append(box);return;
+}
+const archive=page==='archive';$('title').textContent=archive?'Panel Archive':'All notifications';$('subtitle').textContent=archive?'Alerts saved on this device.':'Your latest activity, in one place.';
+const search=node('div','search glass');search.innerHTML='<svg class="icon"><use href="#search"/></svg>';const input=node('input');input.placeholder='Search notifications';input.setAttribute('aria-label','Search notifications');search.append(input);c.append(search);
+const org=node('div','organize glass'),groupLabel=node('label','field'),groupInput=node('input','switch');groupInput.type='checkbox';groupInput.checked=prefs.group;groupLabel.append(node('span','','Group by app or date'),groupInput);org.append(groupLabel);
+const sorts=node('div','sort-fields');sorts.append(node('span','','Sort by'));const sortSelect=node('select');sortSelect.setAttribute('aria-label','Sort by');[['time','Time'],['app','App name']].forEach(([value,label])=>{const o=node('option','',label);o.value=value;sortSelect.append(o)});sortSelect.value=prefs.sort;
+const orderSelect=node('select');orderSelect.setAttribute('aria-label','Sort order');function orders(){orderSelect.replaceChildren();(prefs.sort==='app'?['A to Z','Z to A']:['Newest first','Oldest first']).forEach((label,i)=>{const o=node('option','',label);o.value=i?'asc':'desc';orderSelect.append(o)});orderSelect.value=prefs.direction}orders();sorts.append(sortSelect,orderSelect);org.append(sorts);c.append(org);
+groupInput.onchange=()=>{prefs.group=groupInput.checked;save();render()};sortSelect.onchange=()=>{prefs.sort=sortSelect.value;save();render()};orderSelect.onchange=()=>{prefs.direction=orderSelect.value;save();render()};
+const list=node('div');c.append(list);
+function fill(){
+list.replaceChildren();let rows=samples.filter(x=>(x.app+' '+x.title+' '+x.text).toLowerCase().includes(input.value.toLowerCase()));if(archive)rows=rows.slice(1);
+const sign=prefs.direction==='desc'?1:-1;rows.sort((a,b)=>prefs.sort==='app'?-sign*a.app.localeCompare(b.app)||a.minutes-b.minutes:sign*(a.minutes-b.minutes));
+if(!rows.length){list.append(node('div','empty','No notifications found'));return}
+if(!prefs.group){rows.forEach(x=>list.append(notice(x)));return}
+const groups=new Map();rows.forEach(x=>{const key=prefs.sort==='app'?x.app:x.minutes<1440?'Today':'Yesterday';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(x)});
+groups.forEach((items,key)=>{if(prefs.sort==='app'){const box=node('div','group glass'),head=node('button','group-head');head.append(icon(items[0]),node('span','',key),node('span','count',items.length+' alerts'));const id=page+key;head.setAttribute('aria-expanded',expanded.has(id));head.onclick=()=>{expanded.has(id)?expanded.delete(id):expanded.add(id);fill()};box.append(head);if(expanded.has(id))items.forEach(x=>box.append(notice(x)));list.append(box)}else{list.append(section(key,items.length));items.forEach(x=>list.append(notice(x)))}});
+}
+input.oninput=fill;fill();
+}
+document.querySelectorAll('[data-theme]').forEach(b=>b.onclick=()=>{prefs.theme=b.dataset.theme;save();render()});
+document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});
+['blur','solid','group','sort','direction'].forEach(id=>$(id).addEventListener(id==='blur'?'input':'change',e=>{prefs[id]=e.target.type==='checkbox'?e.target.checked:id==='blur'?Number(e.target.value):e.target.value;save();if(id==='blur')document.documentElement.style.setProperty('--blur',prefs.blur+'px');else render()}));
+$('reset').onclick=()=>{prefs={...defaults};page='all';expanded.clear();save();render()};render();
+</script>
+</body>
+</html>
