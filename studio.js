@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 const styleDefaults={radius:19,spacing:12,type:15,navwidth:290,buttonheight:49,opacity:50,accent:'#5559ce',titleColor:'#202942'};
-const defaults={theme:'light',blur:24,solid:false,group:true,sort:'time',direction:'desc',...styleDefaults};
+const defaults={theme:'light',blur:24,solid:false,group:true,autoExpand:false,sort:'time',direction:'desc',...styleDefaults};
 let prefs={...defaults};try{Object.assign(prefs,JSON.parse(localStorage.getItem('capsule-preview')||'{}'))}catch{}
 let page='all',expanded=new Set(),queries={all:'',archive:''};
 const samples=[
@@ -29,7 +29,24 @@ Maps:'<path d="M19 9.5c0 4.7-7 11-7 11s-7-6.3-7-11a7 7 0 1 1 14 0Z"/><circle cx=
 };
 function icon(item){const e=node('span','appicon');e.style.background=item.color;e.setAttribute('aria-hidden','true');e.innerHTML='<svg viewBox="0 0 24 24">'+(appGlyphs[item.app]||'<circle cx="12" cy="12" r="7"/>')+'</svg>';return e}
 function when(m){return m<60?m+' min ago':m<1440?Math.floor(m/60)+' hr ago':'Yesterday'}
-function notice(item){const e=node('article','notice glass');e.append(icon(item));const t=node('div','notice-text'),meta=node('div','meta');meta.append(node('span','',item.app),node('span','time',when(item.minutes)));t.append(meta,node('h3','',item.title),node('p','',item.text));e.append(t);return e}
+function notice(item){
+const e=node('article','notice glass notice-card'),top=node('div','notice-top'),t=node('div','notice-text'),meta=node('div','meta');
+const key=page+item.app+item.title,openByDefault=prefs.autoExpand;
+const isOpen=expanded.has(key)?!openByDefault:openByDefault;
+meta.append(node('span','',item.app),node('span','time',when(item.minutes)));
+t.append(meta,node('h3','',item.title));top.append(icon(item),t);
+const open=node('button','notice-open','Open');open.type='button';open.setAttribute('aria-label','Open '+item.app);
+open.onclick=()=>{open.textContent='Opened';open.disabled=true};
+top.append(open);e.append(top);
+const details=node('div','notice-details');details.hidden=!isOpen;
+details.append(node('p','',item.text));
+const actions=node('div','notice-actions');
+['Mark read','Dismiss'].forEach(label=>{const b=node('button','notice-action',label);b.type='button';b.onclick=()=>{if(label==='Dismiss')e.remove();else{b.textContent='Read';b.disabled=true}};actions.append(b)});
+details.append(actions);e.append(details);
+const expand=node('button','notice-expand',isOpen?'Show less':'Show more');expand.type='button';expand.setAttribute('aria-expanded',String(isOpen));
+expand.onclick=()=>{const next=details.hidden;details.hidden=!next;if(next===openByDefault)expanded.delete(key);else expanded.add(key);expand.textContent=next?'Show less':'Show more';expand.setAttribute('aria-expanded',String(next))};
+e.append(expand);return e;
+}
 function selectField(parent,label,key,options){
 const row=node('label','field'),select=node('select');
 row.append(node('span','',label),select);
@@ -45,6 +62,7 @@ function panel(title){const p=node('section','panel');p.append(node('h3','',titl
 function settings(c){
 const org=panel('Notification layout');
 switchField(org,'Group notifications','group');
+switchField(org,'Expand notifications automatically','autoExpand',()=>{expanded.clear()});
 selectField(org,'Sort by','sort',[['time','Time'],['app','App name']]);
 selectField(org,'Order','direction',prefs.sort==='app'?[['desc','A to Z'],['asc','Z to A']]:[['desc','Newest first'],['asc','Oldest first']]);
 c.append(org);

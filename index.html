@@ -73,6 +73,17 @@ body.dark .mast .theme-toggle{--theme-track:#202943;--theme-knob:#6777ac;--theme
 .appicon svg{width:100%;height:100%;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .screen .group-head .appicon{width:36px;height:36px;padding:6px;border-radius:12px}
 .screen .nav .icon{width:22px;height:22px;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.screen .notice-card{display:block;padding:var(--spacing);overflow:hidden}
+.notice-top{display:flex;align-items:center;gap:12px}
+.notice-top .notice-text{min-width:0;overflow-wrap:anywhere}
+.notice-open,.notice-action,.notice-expand{border:0;font-weight:650;cursor:pointer}
+.notice-open{flex:none;border-radius:18px;background:var(--accent);color:white;min-height:40px;padding:0 13px}
+.notice-details{padding-top:10px}
+.notice-details[hidden]{display:none}
+.notice-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.notice-action{border-radius:16px;padding:9px 12px;background:#aab8ed55;color:inherit}
+.notice-expand{display:block;background:transparent;color:inherit;font-size:12px;padding:8px 0 0;text-align:left}
+.notice-open:active,.notice-action:active,.notice-expand:active{transform:scale(.96)}
 </style>
 </head>
 <body>
