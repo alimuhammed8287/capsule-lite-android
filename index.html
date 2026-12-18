@@ -53,6 +53,15 @@ body.clear .glass,body.clear .panel{backdrop-filter:none;background:#f2f4fc;bord
 .screen .glass{border-radius:var(--radius);background:rgba(255,255,255,var(--glass-alpha))}
 body.dark .screen .glass{background:rgba(38,52,77,var(--glass-alpha))}
 .screen .notice{padding:var(--spacing);margin-bottom:calc(var(--spacing)*.65)}.screen .notice h3{font-size:var(--type)}.screen .nav{width:min(var(--navwidth),calc(100% - 32px));border-radius:var(--radius)}.screen .nav button{height:var(--buttonheight);border-radius:calc(var(--radius)*.8)}.screen .nav button.active{background:var(--accent);color:white}.screen .view h2{color:var(--title-color,inherit)}body.clear .screen .glass{background:#f2f4fc}body.dark.clear .screen .glass{background:#29354f}
+.screen{--theme-track:#d5dfff;--theme-knob:#fff5cf;--theme-ink:#805917}
+body.dark .screen{--theme-track:#202943;--theme-knob:#6777ac;--theme-ink:#fff}
+.view{position:relative;padding-right:95px}
+.theme-toggle{position:absolute;top:22px;right:17px;width:72px;height:36px;border:1px solid #ffffffa0;border-radius:24px;background:var(--theme-track);box-shadow:inset 0 1px 3px #29355324,0 2px 7px #29355314;padding:3px;display:flex;align-items:center;justify-content:space-between;color:var(--theme-ink);transition:background .25s}
+.theme-toggle svg{width:18px;height:18px;z-index:1;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.theme-toggle .knob{position:absolute;left:3px;top:3px;width:28px;height:28px;border-radius:50%;background:var(--theme-knob);box-shadow:0 2px 5px #25304735,inset 0 1px 1px #ffffff80;transition:transform .25s cubic-bezier(.2,.75,.25,1),background .25s}
+.theme-toggle[aria-checked=true] .knob{transform:translateX(34px)}
+.theme-toggle .sun{margin-left:2px}.theme-toggle .moon{margin-right:2px}
+@media(prefers-reduced-motion:reduce){.theme-toggle,.theme-toggle .knob{transition:none}}
 </style>
 </head>
 <body>
@@ -93,7 +102,12 @@ body.dark .screen .glass{background:rgba(38,52,77,var(--glass-alpha))}
 <section class="phone" aria-label="Interactive phone preview">
 <div class="screen">
 <div class="status"><span>9:41</span><span class="camera"></span><span>▮▮▮ &nbsp;82%</span></div>
-<header class="view"><div class="kicker" id="kicker">Notification Manager</div><h2 id="title">All notifications</h2><p id="subtitle">Your latest activity, in one place.</p></header>
+<header class="view"><div class="kicker" id="kicker">Notification Manager</div><h2 id="title">All notifications</h2><p id="subtitle">Your latest activity, in one place.</p>
+<button class="theme-toggle" id="theme-toggle" role="switch" aria-label="Dark mode" aria-checked="false">
+<span class="knob"></span>
+<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
+<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5Z"/></svg>
+</button></header>
 <div class="content" id="content"></div>
 <nav class="nav glass" aria-label="Manager navigation">
 <button class="active" data-page="all"><svg class="icon"><use href="#bell"/></svg>All</button>
@@ -145,6 +159,7 @@ function when(m){return m<60?m+' min ago':m<1440?Math.floor(m/60)+' hr ago':'Yes
 function notice(item){const e=node('article','notice glass');e.append(icon(item));const t=node('div','notice-text'),meta=node('div','meta');meta.append(node('span','',item.app),node('span','time',when(item.minutes)));t.append(meta,node('h3','',item.title),node('p','',item.text));e.append(t);return e}
 function section(name,count){const e=node('div','section',name);e.append(node('small','',count+' alerts'));return e}
 function render(){
+ $('theme-toggle').setAttribute('aria-checked',String(prefs.theme==='dark'));
 applyStyle();editor();
 document.body.classList.toggle('dark',prefs.theme==='dark');document.body.classList.toggle('clear',prefs.solid);document.documentElement.style.setProperty('--blur',prefs.blur+'px');
 document.querySelectorAll('[data-theme]').forEach(b=>b.classList.toggle('active',b.dataset.theme===prefs.theme));
@@ -175,6 +190,7 @@ groups.forEach((items,key)=>{if(prefs.sort==='app'){const box=node('div','group 
 input.oninput=fill;fill();
 }
 document.querySelectorAll('[data-theme]').forEach(b=>b.onclick=()=>{prefs.theme=b.dataset.theme;save();render()});
+$('theme-toggle').onclick=()=>{prefs.theme=prefs.theme==='dark'?'light':'dark';save();render()};
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});
 ['blur','solid','group','sort','direction'].forEach(id=>$(id).addEventListener(id==='blur'?'input':'change',e=>{prefs[id]=e.target.type==='checkbox'?e.target.checked:id==='blur'?Number(e.target.value):e.target.value;save();if(id==='blur')document.documentElement.style.setProperty('--blur',prefs.blur+'px');else render()}));
 $('reset').onclick=()=>{prefs={...defaults};page='all';expanded.clear();save();render()};render();
