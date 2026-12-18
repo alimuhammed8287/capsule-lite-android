@@ -65,13 +65,21 @@ body.dark .screen{--theme-track:#202943;--theme-knob:#6777ac;--theme-ink:#fff}
 body.dark .mast .theme-toggle{--theme-track:#202943;--theme-knob:#6777ac;--theme-ink:#fff}
 @media(prefers-reduced-motion:reduce){.theme-toggle,.theme-toggle .knob{transition:none}}
 .intro{display:none}.layout{display:flex;justify-content:center}.phone{max-width:440px}.view{padding:22px 94px 16px 20px}.view h2{font-size:clamp(25px,5vw,32px)}.view p,.view .kicker{display:none}.content{padding:0 16px 12px;touch-action:pan-y}.mast{margin-bottom:18px}.screen .nav{width:min(var(--navwidth),calc(100% - 32px))}.content .panel{margin:0 0 12px;padding:15px}.content .panel h3{margin:0 0 12px;font-size:16px}.content .edit-field{margin:12px 0}.content .field{margin:12px 0}.content .notice{cursor:default}.nav button:active,.theme-toggle:active{transform:scale(.96)}.content .search{position:sticky;top:0;z-index:2}.screen .view .theme-toggle{top:23px;right:16px}.mast .theme-toggle{position:relative}.screen .content{scrollbar-width:thin}
+.theme-toggle{touch-action:pan-y;user-select:none;min-width:72px;min-height:36px}
+.theme-toggle.dragging .knob{transition:none;transform:translateX(var(--drag-x,0px))}
+.theme-toggle .knob{z-index:0}
+.screen .notice{align-items:flex-start;gap:12px;padding:var(--spacing)}
+.screen .appicon{width:44px;height:44px;padding:7px;border-radius:14px;box-sizing:border-box;display:grid;place-items:center;overflow:hidden}
+.appicon svg{width:100%;height:100%;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.screen .group-head .appicon{width:36px;height:36px;padding:6px;border-radius:12px}
+.screen .nav .icon{width:22px;height:22px;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 </style>
 </head>
 <body>
 <svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
-<symbol id="bell" viewBox="0 0 24 24"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5zM10 20h4"/></symbol>
-<symbol id="archive" viewBox="0 0 24 24"><path d="M3 5h18v4H3zM5 9v11h14V9M10 13h4"/></symbol>
-<symbol id="settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="currentColor"/><circle cx="15" cy="17" r="2.5" fill="currentColor"/></symbol>
+<symbol id="bell" viewBox="0 0 24 24"><path d="M12 3.5c-3.6 0-6 2.7-6 6.3v3.4c0 1.5-.8 2.7-2 3.8h16c-1.2-1.1-2-2.3-2-3.8V9.8c0-3.6-2.4-6.3-6-6.3Z"/><path d="M9.5 19.5a2.7 2.7 0 0 0 5 0"/></symbol>
+<symbol id="archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4.5" rx="1.5"/><path d="M5.5 9v9.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9M9 13h6"/></symbol>
+<symbol id="settings" viewBox="0 0 24 24"><path d="m10 3.8.6-1h2.8l.6 2.2 2 .9 2-1 2 2-1 2 .9 2 2.2.6v2.8l-2.2.6-.9 2 1 2-2 2-2-1-2 .9-.6 2.2h-2.8l-.6-2.2-2-.9-2 1-2-2 1-2-.9-2-2.2-.6v-2.8l2.2-.6.9-2-1-2 2-2 2 1 2-.9Z" transform="translate(2 2) scale(.83)"/><circle cx="12" cy="12" r="3"/></symbol>
 <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
 </svg>
 <main class="shell">

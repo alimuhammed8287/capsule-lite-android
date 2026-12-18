@@ -22,7 +22,12 @@ s.style.setProperty('--glass-alpha',prefs.opacity/100);
 s.style.setProperty('--accent',prefs.accent);s.style.setProperty('--title-color',prefs.titleColor);
 document.querySelectorAll('[data-theme-switch]').forEach(b=>b.setAttribute('aria-checked',String(prefs.theme==='dark')));
 }
-function icon(item){const e=node('span','appicon',item.initial);e.style.background=item.color;return e}
+const appGlyphs={
+WhatsApp:'<path d="M20 11.5a8 8 0 0 1-11.8 7L4 20l1.6-4A8 8 0 1 1 20 11.5Z"/><path d="M9 8c.4 3 2.8 5.4 6 6l1.2-1.5-2.4-1.2-1 1c-1.2-.6-2-1.4-2.5-2.5l1-1L10 7Z"/>',
+Gmail:'<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="m4 8 8 6 8-6"/>',
+Maps:'<path d="M19 9.5c0 4.7-7 11-7 11s-7-6.3-7-11a7 7 0 1 1 14 0Z"/><circle cx="12" cy="9.5" r="2.5"/>'
+};
+function icon(item){const e=node('span','appicon');e.style.background=item.color;e.setAttribute('aria-hidden','true');e.innerHTML='<svg viewBox="0 0 24 24">'+(appGlyphs[item.app]||'<circle cx="12" cy="12" r="7"/>')+'</svg>';return e}
 function when(m){return m<60?m+' min ago':m<1440?Math.floor(m/60)+' hr ago':'Yesterday'}
 function notice(item){const e=node('article','notice glass');e.append(icon(item));const t=node('div','notice-text'),meta=node('div','meta');meta.append(node('span','',item.app),node('span','time',when(item.minutes)));t.append(meta,node('h3','',item.title),node('p','',item.text));e.append(t);return e}
 function selectField(parent,label,key,options){
@@ -87,7 +92,15 @@ input.oninput=()=>{queries[page]=input.value;fill()};fill();
 }
 function go(next){if(next!==page){page=next;render()}}
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>go(b.dataset.page));
-document.querySelectorAll('[data-theme-switch]').forEach(b=>b.onclick=()=>{prefs.theme=prefs.theme==='dark'?'light':'dark';save();updateStyle()});
+document.querySelectorAll('[data-theme-switch]').forEach(b=>{
+let drag=null,suppressClick=false;
+function setTheme(dark){prefs.theme=dark?'dark':'light';save();updateStyle()}
+b.addEventListener('pointerdown',e=>{if(!e.isPrimary||e.button!==0)return;drag={id:e.pointerId,x:e.clientX,initial:prefs.theme==='dark'?34:0,offset:0,moved:false};b.setPointerCapture(e.pointerId)});
+b.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;const dx=e.clientX-drag.x;if(Math.abs(dx)>4)drag.moved=true;if(!drag.moved)return;b.classList.add('dragging');drag.offset=Math.max(0,Math.min(34,drag.initial+dx));b.style.setProperty('--drag-x',drag.offset+'px')});
+function finish(e,cancel){if(!drag||e.pointerId!==drag.id)return;const d=drag;drag=null;b.classList.remove('dragging');b.style.removeProperty('--drag-x');if(d.moved&&!cancel){suppressClick=true;setTheme(d.offset>=17)}}
+b.addEventListener('pointerup',e=>finish(e,false));b.addEventListener('pointercancel',e=>finish(e,true));b.addEventListener('lostpointercapture',e=>finish(e,true));
+b.onclick=e=>{if(suppressClick){suppressClick=false;return}setTheme(prefs.theme!=='dark')};
+});
 const screen=document.querySelector('.screen'),pages=['all','archive','settings'];
 let start=null;
 screen.addEventListener('touchstart',e=>{if(e.touches.length===1&&!e.target.closest('input,select,button,label'))start=[e.touches[0].clientX,e.touches[0].clientY]},{passive:true});
